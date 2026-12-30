@@ -13,7 +13,7 @@
 - Desktop startup errors include the Python backend's actual diagnostic and are reported once.
 - Separated lifecycle, automatic targeting, feed coordination, and platform delivery; stale/concurrent decisions are rejected before changing focus.
 - Supported Electron release, pinned dependency resolution, real integration tests, CI, and artifact checks.
-- Apples match the work by default, based on the chat's terminal title or the task description. The tray menu's **Apple** list pins one variety instead, and Up/Down changes the apple on the cursor. The badge names the apple, which takes its color.
+- Apples match the work by default, based on the chat's terminal title or the task description. The tray menu's **Apple** list says what each apple is for and pins one instead, and Up/Down changes the apple on the cursor. The badge names the apple, which takes its color.
 - The message typed into the chat is now just "🍎 You get a Honeycrisp!". The MCP server tells agents how to react to it.
 - Tab switches a manual apple between the agents running in the chosen terminal. Switching a generic feed that had already been matched to an agent no longer fails.
 - Desktop errors use one non-blocking dialog, so a failure no longer freezes the tray or stacks further dialogs.

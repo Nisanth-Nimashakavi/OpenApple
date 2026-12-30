@@ -28,7 +28,7 @@ def run() -> None:
             elif operation == "snapshot":
                 result = engine.state
             elif operation == "varieties":
-                result = [{"name": v.name, "emoji": v.emoji} for v in list_varieties()]
+                result = [{"name": v.name, "emoji": v.emoji, "tag": v.tag} for v in list_varieties()]
             elif operation == "suggest":
                 result = suggest_variety(str(arguments["work"]))
             elif operation in {

@@ -13,7 +13,9 @@ function trayMenu({ total, varieties, choice, feed, choose, quit }) {
       label: `Apple: ${choice || 'Auto'}`,
       submenu: [
         option('Auto (match the work)', ''),
-        ...varieties.map(({ name, emoji }) => option(`${emoji} ${name}`, name)),
+        ...varieties.map(({ name, emoji, tag }) =>
+          option(`${emoji} ${name}${tag ? ` – ${tag}` : ''}`, name),
+        ),
       ],
     },
     { label: `Total Fed: ${total} 🍏`, enabled: false },

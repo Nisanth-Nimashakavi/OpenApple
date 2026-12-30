@@ -19,7 +19,7 @@ from openapple.engine import LedgerError, OpenAppleEngine
 from openapple.gui import DesktopUnavailable, launch_gui
 from openapple.installer import install_agents, run_doctor, update_config
 from openapple.server import petition_for_apple
-from openapple.varieties import suggest_variety
+from openapple.varieties import list_varieties, suggest_variety
 
 
 def _award(path, request_id):
@@ -497,3 +497,7 @@ def test_pinned_apple_survives_a_restart_and_can_return_to_auto(tmp_path):
     assert OpenAppleEngine(path).choice() == "Envy"
     OpenAppleEngine(path).choose("")
     assert OpenAppleEngine(path).choice() == ""
+
+
+def test_every_apple_has_a_short_menu_tag():
+    assert all(0 < len(v.tag) <= 20 and "&" not in v.tag for v in list_varieties())

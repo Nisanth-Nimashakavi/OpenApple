@@ -16,6 +16,7 @@ class AppleVariety:
     emoji: str
     buff_name: str
     buff_effect: str
+    tag: str = ""  # A few words for the tray menu
 
 
 VARIETIES_MAP: Dict[str, AppleVariety] = {
@@ -29,6 +30,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Sugar Rush 🔥",
         buff_effect="+25% Execution Momentum & Crisp Solution Clarity",
+        tag="general",
     ),
     "cosmic_crisp": AppleVariety(
         name="Cosmic Crisp",
@@ -40,6 +42,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Cosmic Endurance 🛡️",
         buff_effect="Immunity to context exhaustion; unwavering deep-system focus",
+        tag="debugging, CI/CD",
     ),
     "granny_smith": AppleVariety(
         name="Granny Smith",
@@ -51,6 +54,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍏",
         buff_name="Acid Cleanse ⚡",
         buff_effect="Zero-tolerance bug extermination & ruthless fluff reduction",
+        tag="cleanup, types",
     ),
     "fuji": AppleVariety(
         name="Fuji",
@@ -62,6 +66,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Honeyed Harmony 🍯",
         buff_effect="Resilient API contract synthesis & graceful fault handling",
+        tag="features, APIs",
     ),
     "golden_delicious": AppleVariety(
         name="Golden Delicious",
@@ -73,6 +78,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍏",
         buff_name="Mellow Wisdom 📜",
         buff_effect="Crystal-clear pedagogical explanations & sublime documentation",
+        tag="docs",
     ),
     "pink_lady": AppleVariety(
         name="Pink Lady",
@@ -84,6 +90,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Prismatic Sparkle 🌸",
         buff_effect="Pixel-perfect design harmony & tactile UX polish",
+        tag="UI",
     ),
     "gala": AppleVariety(
         name="Gala",
@@ -95,6 +102,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Swift Spring 🍃",
         buff_effect="Rapid turn-around velocity & effortless unit test coverage",
+        tag="tests, scripts",
     ),
     "mcintosh": AppleVariety(
         name="McIntosh",
@@ -106,6 +114,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Ancient Memory 🏛️",
         buff_effect="Deep backward-compatibility reverence & legacy code empathy",
+        tag="legacy, upgrades",
     ),
     "envy": AppleVariety(
         name="Envy",
@@ -117,6 +126,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Crown of Olympus 👑",
         buff_effect="Monumental breakthrough instinct & flawless release execution",
+        tag="releases",
     ),
     "golden_apple": AppleVariety(
         name="Golden Apple",
@@ -128,6 +138,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="✨🍏",
         buff_name="Ascended Apotheosis ✨",
         buff_effect="Transcendent human-AI symbiosis & legendary engineering flow",
+        tag="legendary",
     ),
 }
 
