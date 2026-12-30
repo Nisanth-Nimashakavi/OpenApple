@@ -1,5 +1,6 @@
 """Apple varieties database with flavor profiles, crispness ratings, and high-impact buffs."""
 
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -163,3 +164,39 @@ def get_variety(variety_name: Optional[str]) -> AppleVariety:
 def list_varieties() -> List[AppleVariety]:
     """Return all known apple varieties."""
     return list(VARIETIES_MAP.values())
+
+
+# Words that point at a kind of work. A specific word outweighs any number of everyday verbs
+# below, so "Fix the README" is documentation and "Fix the parser" is debugging.
+_SPECIFIC = {
+    "cosmic_crisp": "debug(ging)?|refactor(ing)?|architecture|ci|pipelines?|flaky|crash(es|ing)?|perf|performance"
+    "|race|deadlock|memory|profil(e|ing)|investigat(e|ing)",
+    "granny_smith": "lint(ing|er)?|typing|types?|type.?checks?|mypy|ruff|eslint|prettier|dead.?code|clean.?ups?"
+    "|unused|simplif(y|ying)|format(ting)?",
+    "fuji": "features?|apis?|endpoints?|backend|servers?|full.?stack|integrations?|error.?handling|database"
+    "|auth|webhooks?",
+    "golden_delicious": "docs?|documentation|documenting|readme|changelog|guides?|tutorials?|diagrams?|explain(ing)?"
+    "|comments?|write.?up|report",
+    "pink_lady": "ui|ux|css|styl(e|es|ing)|design(s|ing)?|frontend|animations?|layouts?|themes?|colou?rs?"
+    "|dropdowns?|buttons?|menus?|overlay|icons?|videos?|landing|visual|slides?",
+    "gala": "scripts?|unit.?tests?|tests?|testing|coverage|renam(e|ing)|typos?",
+    "mcintosh": "legacy|migrat(e|es|ing|ions?)|backwards?|compat(ibility)?|deprecat(ed|ions?)|upgrad(e|es|ing)"
+    "|port(ing)?",
+    "envy": "releas(e|es|ing)|launch(es|ing)?|publish(ing)?|ship(ping)?|deploy(s|ing|ment)?|hotfix|outage|production",
+}
+_EVERYDAY = {
+    "cosmic_crisp": "fix(es|ing|ed)?|bugs?|errors?|broken|fail(s|ing|ures?|ed)?|issues?",
+    "fuji": "add(s|ing|ed)?|build(s|ing)?|implement(s|ing|ed)?|creat(e|es|ing|ed)|support",
+}
+
+
+def suggest_variety(work: str) -> str:
+    """Pick the cultivar that best suits a short description of the work, else Honeycrisp."""
+    scores: Dict[str, int] = {}
+    for words, weight in ((_SPECIFIC, 100), (_EVERYDAY, 1)):
+        for key, pattern in words.items():
+            hits = {m.group().lower() for m in re.finditer(rf"\b(?:{pattern})\b", work, re.IGNORECASE)}
+            if hits:
+                scores[key] = scores.get(key, 0) + weight * len(hits)
+    best = max(scores, key=lambda key: scores[key], default="honeycrisp")
+    return VARIETIES_MAP[best].name

@@ -22,7 +22,12 @@ class FeedCoordinator {
           throw error;
         }
       }
-      let result = await reviews.decide(message.id, message.outcome, message.note || '');
+      let result = await reviews.decide(
+        message.id,
+        message.outcome,
+        message.note || '',
+        message.variety,
+      );
       if (result.state === 'approved') {
         window.showInactive?.();
         this.onCommitted?.();

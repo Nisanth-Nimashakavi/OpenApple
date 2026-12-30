@@ -11,6 +11,7 @@ const {
 } = require('electron');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
+const { trayMenu } = require('./menu.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
@@ -22,6 +23,8 @@ const { ChatDelivery } = require('./delivery.cjs');
 const chatDelivery = new ChatDelivery();
 const { FeedCoordinator } = require('./feeding.cjs');
 let feeder;
+let varieties = [];
+let choice = ''; // The apple pinned in the tray menu; empty matches the work.
 const manualTargets = new Map();
 
 let window, tray, backend, server, reviews, expiryTimer;
@@ -40,12 +43,24 @@ function trusted(event) {
   );
 }
 
+function makeFocusable() {
+  window.setFocusable(true);
+  // On Windows that call also puts the overlay back in the taskbar.
+  window.setSkipTaskbar(true);
+}
+
 function reveal() {
   window.setIgnoreMouseEvents(false);
-  window.setFocusable(true);
+  makeFocusable();
   window.setBounds(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).bounds);
   window.show();
   window.focus();
+  // Windows refuses focus requests from a background app. Without this, Escape would reach the
+  // terminal, where it interrupts the agent instead of dropping the apple.
+  if (process.platform === 'win32')
+    chatDelivery.adapter
+      .focus({ address: String(window.getNativeWindowHandle().readInt32LE()) })
+      .catch((error) => console.error(error.message));
 }
 
 async function showRequest(request, count) {
@@ -70,7 +85,10 @@ async function showRequest(request, count) {
   await menu();
   window.webContents.send('review', {
     ...request,
+    candidates: manualTargets.get(request.id)?.candidates || [],
     queueCount: count,
+    variety: choice || request.variety,
+    varieties: varieties.map((v) => v.name),
     delivery: request.source === 'mcp' ? 'mcp' : 'chat',
     cursor: screen.getCursorScreenPoint(),
     bounds: window.getBounds(),
@@ -97,12 +115,18 @@ async function manualReview() {
   const request = await backend.call('create', {
     task: 'Good job on the task!',
     agent: target?.agent || 'Agent',
-    variety: 'Honeycrisp',
+    variety: await backend.call('suggest', { work: target?.title || '' }),
     source: 'desktop',
     recipient: target?.label.slice(0, 1000) || '',
   });
   if (target) manualTargets.set(request.id, target);
   await reviews.refresh();
+}
+
+async function choose(name) {
+  choice = await backend.call('choose', { variety: name });
+  if (reviews.current) window.webContents.send('variety', choice || reviews.current.variety);
+  await menu();
 }
 
 async function menu() {
@@ -112,18 +136,39 @@ async function menu() {
     `OpenApple - ${state.total_apples} apple${state.total_apples === 1 ? '' : 's'} fed! Click to feed Claude/AGY/Codex`,
   );
   tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '🍎 Feed Apple Now', click: () => manualReview().catch(report) },
-      { label: `Total Fed: ${state.total_apples} 🍏`, enabled: false },
-      { type: 'separator' },
-      { label: 'Quit OpenApple', click: () => app.quit() },
-    ]),
+    Menu.buildFromTemplate(
+      trayMenu({
+        total: state.total_apples,
+        varieties,
+        choice,
+        feed: () => manualReview().catch(report),
+        choose: (name) => choose(name).catch(report),
+        quit: () => app.quit(),
+      }),
+    ),
   );
 }
 
+// showErrorBox is modal and synchronous on Linux: it freezes the main loop, so backend
+// replies go unread, pending calls time out, and each timeout opened another box.
+// Use the async dialog and keep at most one on screen.
+let reporting = false;
 function report(error) {
   console.error(error.message);
-  if (app.isReady()) dialog.showErrorBox('OpenApple needs attention', error.message);
+  if (!app.isReady() || reporting) return Promise.resolve();
+  reporting = true;
+  return dialog
+    .showMessageBox({
+      type: 'error',
+      title: 'Error',
+      message: 'OpenApple needs attention',
+      detail: error.message,
+      buttons: ['Ok'],
+    })
+    .catch((failure) => console.error(failure.message))
+    .finally(() => {
+      reporting = false;
+    });
 }
 
 async function init() {
@@ -153,6 +198,8 @@ async function init() {
     }
   });
   await backend.call('health');
+  varieties = await backend.call('varieties');
+  choice = await backend.call('choice');
   window = new BrowserWindow({
     ...screen.getPrimaryDisplay().bounds,
     transparent: true,
@@ -189,6 +236,8 @@ async function init() {
     }
   });
   await window.loadFile(path.join(root, 'overlay.html'));
+  // Start the Windows input helper now so the first apple does not wait for it.
+  chatDelivery.adapter?.warm?.().catch((error) => console.error(error.message));
   reviews = new Reviews(backend, showRequest, () => {
     window.webContents.send('dismiss');
     window.hide();
@@ -202,16 +251,46 @@ async function init() {
     showRequest,
     onCommitted: () => window.webContents.send('fed'),
   });
+  ipcMain.handle('switch-agent', async (event, message) => {
+    if (!trusted(event)) throw new Error('Untrusted review sender');
+    if (
+      !message ||
+      typeof message !== 'object' ||
+      Object.keys(message).some((k) => !['id', 'agent'].includes(k))
+    )
+      throw new Error('Invalid agent switch');
+    if (!reviews.current || reviews.current.id !== message.id || reviews.current.source === 'mcp')
+      throw new Error('This review cannot switch target agents');
+    const target = manualTargets.get(message.id);
+    if (!target || !Array.isArray(target.candidates) || !target.candidates.includes(message.agent))
+      throw new Error('Requested agent is not a candidate for this window');
+    target.agent = message.agent;
+    target.label = `${target.agent} · ${target.title || target.class}`;
+    const updated = await backend.call('assign', {
+      request_id: message.id,
+      agent: target.agent,
+      recipient: target.label.slice(0, 1000),
+      switching: true,
+    });
+    reviews.current = updated;
+    return updated;
+  });
   ipcMain.handle('decision', async (event, message) => {
     if (!trusted(event)) throw new Error('Untrusted review sender');
     if (
       !message ||
       typeof message !== 'object' ||
-      Object.keys(message).some((k) => !['id', 'outcome', 'note'].includes(k))
+      Object.keys(message).some((k) => !['id', 'outcome', 'note', 'variety'].includes(k))
     )
       throw new Error('Invalid decision');
     if (!['approved', 'rejected', 'cancelled'].includes(message.outcome))
       throw new Error('Invalid outcome');
+    if (
+      message.variety !== undefined &&
+      message.variety !== reviews.current?.variety &&
+      !varieties.some((v) => v.name === message.variety)
+    )
+      throw new Error('Unknown apple variety');
     const result = await feeder.decide(message);
     if (result.deliveryError) console.error('Apple delivery failed:', result.deliveryError);
     await menu().catch((error) => console.error(error.message));
@@ -222,7 +301,7 @@ async function init() {
           window.webContents.send('dismiss');
           window.hide();
           window.setIgnoreMouseEvents(false);
-          window.setFocusable(true);
+          makeFocusable();
           reviews.advance().catch(report);
         }
       },
@@ -265,7 +344,9 @@ app.on('before-quit', () => {
   backend?.close();
 });
 app.on('window-all-closed', () => {});
-init().catch((error) => {
-  report(error);
+init().catch(async (error) => {
+  if (error.code === 'EADDRINUSE')
+    error.message = `Port ${port} is already in use by another program. Close it, or set OPENAPPLE_PORT to a free port for both OpenApple and your agents.`;
+  await report(error);
   app.quit();
 });

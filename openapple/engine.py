@@ -233,6 +233,9 @@ class OpenAppleEngine:
                         agent = existing["agent"]
                     if not recipient:
                         recipient = existing["recipient"]
+                # The operator may have given a different apple than the one requested.
+                if existing["state"] == "approved":
+                    variety = existing["variety"]
                 if (
                     existing["task"],
                     existing["agent"],
@@ -266,7 +269,13 @@ class OpenAppleEngine:
                 raise LedgerError("Unknown petition")
             return self._record(row)
 
-    def assign(self, request_id: str, agent: str, recipient: str) -> dict[str, Any]:
+    def assign(self, request_id: str, agent: str, recipient: str, switching: bool = False) -> dict[str, Any]:
+        """Name the chat for a manual feed.
+
+        `switching` is the operator pressing Tab between candidate agents. The desktop only offers
+        candidates that satisfy the original request, so a generic feed that was automatically
+        matched to one agent may still move to another.
+        """
         agent = text(agent, "agent", 80)
         recipient = text(recipient, "recipient", 1000)
         with self._connection() as db:
@@ -274,20 +283,30 @@ class OpenAppleEngine:
             row = db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
             if row is None or row["state"] != "pending" or row["source"] == "mcp":
                 raise LedgerError("Only a pending manual feed can choose a chat")
-            if row["source"] != "desktop" and row["agent"].lower() not in {
-                "agent",
-                "this chat",
-                agent.lower(),
-            }:
+            if (
+                not switching
+                and row["source"] != "desktop"
+                and row["agent"].lower()
+                not in {
+                    "agent",
+                    "this chat",
+                    agent.lower(),
+                }
+            ):
                 raise LedgerError(f"This apple was requested for {row['agent']}; choose that agent's chat")
             db.execute("UPDATE requests SET agent=?,recipient=? WHERE id=?", (agent, recipient, request_id))
             return self._record(db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone())
 
-    def decide(self, request_id: str, outcome: str, note: str = "") -> dict[str, Any]:
+    def decide(
+        self, request_id: str, outcome: str, note: str = "", variety: str | None = None
+    ) -> dict[str, Any]:
+        """Record the operator's decision; `variety` is the apple they picked, if not the requested one."""
         if outcome not in TERMINAL_STATES - {"expired"}:
             raise LedgerError("Decision must be approved, rejected, or cancelled")
         if not isinstance(note, str) or len(note) > 2000:
             raise LedgerError("Note must be text of at most 2000 characters")
+        if variety is not None:
+            variety = text(variety, "variety", 80)
         with self._connection() as db:
             self._expire(db)
             row = db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
@@ -295,10 +314,11 @@ class OpenAppleEngine:
                 raise LedgerError("Unknown petition")
             if row["state"] == "pending":
                 db.execute(
-                    "UPDATE requests SET state=?,note=?,decided=?,decision_order=? WHERE id=?",
+                    "UPDATE requests SET state=?,note=?,variety=?,decided=?,decision_order=? WHERE id=?",
                     (
                         outcome,
                         note,
+                        variety or row["variety"],
                         time.time(),
                         db.execute("SELECT coalesce(max(decision_order),0)+1 FROM requests").fetchone()[0],
                         request_id,
@@ -307,6 +327,18 @@ class OpenAppleEngine:
             elif row["state"] != outcome and row["state"] != "expired":
                 raise LedgerError("A terminal decision cannot be changed")
             return self._record(db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone())
+
+    def choice(self) -> str:
+        """The apple the operator pinned in the tray menu; empty means match the work."""
+        with self._connection() as db:
+            row = db.execute("SELECT value FROM metadata WHERE key='choice'").fetchone()
+            return row["value"] if row else ""
+
+    def choose(self, variety: str) -> str:
+        variety = text(variety, "variety", 80) if variety else ""
+        with self._connection() as db:
+            db.execute("INSERT OR REPLACE INTO metadata VALUES ('choice',?)", (variety,))
+        return variety
 
     def pending(self) -> list[dict[str, Any]]:
         with self._connection() as db:

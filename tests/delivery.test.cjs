@@ -1,7 +1,9 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const { ChatDelivery, agentFor } = require('../desktop/delivery.cjs');
+const { WindowsSession } = require('../desktop/platforms.cjs');
 const chat = {
   address: '0x123',
   class: 'kitty',
@@ -56,8 +58,7 @@ test('manual feed identifies one recipient and sends a request for a chat reacti
   const receipt = await delivery.send(target, 'Fuji');
   assert.equal(receipt.status, 'sent');
   const typing = calls.find((call) => call.command === 'wtype' && call.args[0] === '--');
-  assert.match(typing.args[1], /Fuji, Codex/);
-  assert.match(typing.args[1], /short, playful reaction/);
+  assert.equal(typing.args[1], '# 🍎 You get a Fuji!');
   assert.deepEqual(calls.at(-1), { command: 'wtype', args: ['-k', 'Return'] });
 });
 
@@ -67,6 +68,47 @@ test('a changed tab/title aborts before any typing', async () => {
   setActive({ ...chat, title: 'Other chat' });
   await assert.rejects(delivery.send(target, 'Honeycrisp'), /Focus changed/);
   assert.ok(!calls.some((call) => call.command === 'wtype'));
+});
+
+test('Gemini CLI is recognized behind Node flags', () => {
+  const { terminalAgent } = require('../desktop/delivery.cjs');
+  const processes = [
+    '100 123 zsh pts/1 Ss zsh',
+    '102 100 node pts/1 Sl+ /usr/bin/node --max-old-space-size=4093 /usr/lib/node_modules/@google/gemini-cli/bundle/gemini.js',
+  ].join('\n');
+  assert.equal(terminalAgent(123, processes), 'Gemini');
+});
+
+test('an animated status glyph in the title does not invalidate the chat', async () => {
+  const { delivery, setActive } = fixture();
+  const target = { ...(await delivery.focused()), title: '✳ Codex — OpenApple' };
+  setActive({ ...chat, title: '⠐ Codex — OpenApple' });
+  const receipt = await delivery.send(target, 'Fuji');
+  assert.equal(receipt.status, 'sent');
+});
+
+test('Gemini status words do not invalidate the chat, and its questions are never answered', async () => {
+  const { delivery, calls, setActive } = fixture();
+  const ready = { ...chat, title: '◇  Ready (demo)', agent: 'Gemini' };
+  setActive({ ...ready, title: '✦  Working… (demo)' });
+  assert.equal((await delivery.send(ready, 'Fuji')).status, 'sent');
+  calls.length = 0;
+  setActive({ ...ready, title: '✋  Action Required (demo)' });
+  await assert.rejects(delivery.send(ready, 'Fuji'), /Focus changed/);
+  await assert.rejects(
+    delivery.prepare({ ...ready, title: '✋  Action Required (demo)' }),
+    /waiting for your answer/,
+  );
+  assert.ok(!calls.some((call) => call.command === 'wtype'));
+});
+
+test('Enter waits until typing no longer looks like a paste', async () => {
+  const { delivery, calls } = fixture();
+  const target = await delivery.focused();
+  const started = Date.now();
+  await delivery.send(target, 'Fuji');
+  assert.ok(Date.now() - started >= 250);
+  assert.deepEqual(calls.at(-1).args, ['-k', 'Return']);
 });
 
 test('focus switching while typing prevents submission into the new window', async () => {
@@ -173,11 +215,90 @@ for (const platform of ['darwin', 'win32']) {
     await delivery.prepare(target);
     await delivery.send(target, 'Honeycrisp', 'hello " 🍎');
     const data = calls.find((c) => c.args.at(-2) === 'type').args.at(-1);
-    const message = platform === 'win32' ? Buffer.from(data, 'base64').toString('utf8') : data;
+    const request = JSON.parse(
+      platform === 'win32' ? Buffer.from(data, 'base64').toString('utf8') : data,
+    );
+    const message = request.text;
+    // The helper needs the target to refuse typing after a focus change.
+    assert.equal(request.address, targetWindow.address);
+    assert.equal(request.pid, targetWindow.pid);
     assert.match(message, /hello " 🍎/);
     assert.equal(calls.at(-1).args.at(-2), 'enter');
   });
 }
+
+test('Windows agent processes identify a terminal whose title is a task summary', () => {
+  const window = { class: 'windowsterminal', title: '✳ Fix the parser' };
+  assert.equal(agentFor(window), null);
+  assert.equal(agentFor({ ...window, agent: 'claude' }), 'Claude');
+  assert.equal(agentFor({ ...window, agent: 'unknown' }), null);
+  assert.equal(agentFor({ ...window, class: 'firefox', agent: 'claude' }), null);
+});
+
+test('a Kitty tab without an agent is not fed because another tab has one', async () => {
+  const window = { ...chat, class: 'kitty', title: 'zsh', pid: 50 };
+  const kitty = [
+    {
+      is_focused: true,
+      tabs: [
+        {
+          is_focused: true,
+          windows: [{ is_focused: true, foreground_processes: [{ cmdline: ['zsh'] }] }],
+        },
+        { windows: [{ foreground_processes: [{ cmdline: ['claude'] }] }] },
+      ],
+    },
+  ];
+  const processes =
+    '50 1 kitty ? Sl kitty --listen-on unix:/tmp/k\n51 50 zsh pts/1 Ss+ zsh\n52 50 zsh pts/2 Ss zsh\n53 52 claude pts/2 Sl+ claude';
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { HYPRLAND_INSTANCE_SIGNATURE: 'test' },
+    run: async (command, args) => ({
+      stdout:
+        command === 'ps'
+          ? processes
+          : command === 'kitten'
+            ? JSON.stringify(kitty)
+            : JSON.stringify(args.includes('clients') ? [window] : window),
+    }),
+  });
+  assert.equal(await delivery.automatic(), null);
+});
+
+// A stand-in for windows.ps1 speaking the same line protocol.
+const fakeHelper = `require('readline').createInterface({input:process.stdin}).on('line',(line)=>{
+  const [id,action,data]=line.split(' ');
+  if(action==='enter')process.exit(3);
+  if(action==='focus')return;
+  const value=Buffer.from(data,'base64').toString('utf8');
+  console.log(JSON.stringify(action==='type'?{id:+id,error:'Focus changed; stopped typing'}:{id:+id,value}));
+})`;
+
+test('the Windows helper stays open, reports errors, and recovers from a crash', async () => {
+  let starts = 0;
+  const session = new WindowsSession((command, args, options) => {
+    starts++;
+    assert.equal(command, 'powershell.exe');
+    assert.equal(args.at(-1), 'serve');
+    return spawn(process.execPath, ['-e', fakeHelper], options);
+  });
+  assert.deepEqual(
+    await Promise.all([session.request('active', 'é 🍎'), session.request('list', 'b')]),
+    ['é 🍎', 'b'],
+  );
+  await assert.rejects(session.request('type', 'x'), /Focus changed/);
+  assert.equal(starts, 1);
+  await assert.rejects(session.request('enter', ''), /helper stopped/);
+  assert.equal(await session.request('active', 'again'), 'again');
+  assert.equal(starts, 2);
+  // A helper that stops answering is ended, so its input cannot arrive late.
+  const { child } = session;
+  await assert.rejects(session.request('focus', '', 200), /timed out/);
+  assert.equal(child.killed, true);
+  assert.equal(await session.request('active', 'new'), 'new');
+  session.child.kill();
+});
 
 test('missing delivery utility surfaces the error without typing', async () => {
   const delivery = new ChatDelivery({
@@ -296,4 +417,147 @@ test('no detected agent still permits the original apple gesture without typing'
   });
   assert.equal((await feeder.decide({ id: 'one', outcome: 'approved' })).state, 'approved');
   assert.equal(celebrated, 1);
+});
+
+test('Hyprland Lua dispatch is used when the classic syntax is rejected', async () => {
+  const calls = [];
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { HYPRLAND_INSTANCE_SIGNATURE: 'test' },
+    run: async (command, args) => {
+      calls.push(args);
+      if (args.includes('clients') || args.includes('activewindow'))
+        return { stdout: JSON.stringify(args.includes('clients') ? [chat] : chat) };
+      if (args[0] === 'dispatch' && !args[1].startsWith('hl.')) {
+        const error = new Error('Command failed');
+        error.stdout = 'error: ... dispatch in lua is a shorthand for hl.dispatch(...)';
+        throw error;
+      }
+      return { stdout: 'ok' };
+    },
+  });
+  await delivery.prepare(await delivery.focused());
+  await delivery.positionOverlay(chat.pid, chat.title, { x: 5, y: 6, width: 70, height: 80 });
+  const lua = calls.filter((args) => args[0] === 'dispatch' && args[1].startsWith('hl.'));
+  assert.deepEqual(
+    lua.map((args) => args[1]),
+    [
+      'hl.dsp.focus({window="address:0x123"})',
+      'hl.dsp.window.float({action="enable", window="address:0x123"})',
+      'hl.dsp.window.resize({x=70, y=80, window="address:0x123"})',
+      'hl.dsp.window.move({x=5, y=6, window="address:0x123"})',
+    ],
+  );
+  // Only the first dispatch probes the classic syntax.
+  assert.equal(calls.filter((args) => args[0] === 'dispatch').length, 5);
+});
+
+test('multi-tab terminal uses kitty remote control when available to select the active tab agent', async () => {
+  const kittyWindow = {
+    address: '0x75462',
+    class: 'kitty',
+    pid: 75462,
+    title: 'Polish UI',
+    mapped: true,
+    focusHistoryID: 0,
+  };
+  const psOutput = [
+    '75462 1 kitty tty1 Sl+ kitty --listen-on=unix:/tmp/kitty-75462',
+    '100 75462 zsh pts/4 Ss zsh',
+    '101 100 claude pts/4 Sl+ claude',
+    '200 75462 zsh pts/0 Ss zsh',
+    '201 200 codex pts/0 Sl+ /home/user/.nvm/bin/codex',
+  ].join('\n');
+  const kittyLs = [
+    {
+      id: 1,
+      is_focused: true,
+      tabs: [
+        {
+          id: 1,
+          is_focused: false,
+          is_active: false,
+          windows: [{ is_focused: false, foreground_processes: [{ cmdline: ['claude'] }] }],
+        },
+        {
+          id: 2,
+          is_focused: true,
+          is_active: true,
+          windows: [
+            {
+              is_focused: true,
+              foreground_processes: [{ cmdline: ['/home/user/.nvm/bin/codex'] }],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { HYPRLAND_INSTANCE_SIGNATURE: 'test' },
+    run: async (command, args) => {
+      if (command === 'hyprctl' && args.includes('activewindow'))
+        return { stdout: JSON.stringify(kittyWindow) };
+      if (command === 'hyprctl' && args.includes('clients'))
+        return { stdout: JSON.stringify([kittyWindow]) };
+      if (command === 'ps') return { stdout: psOutput };
+      if (command === 'kitten' && args[0] === '@' && args[2] === 'unix:/tmp/kitty-75462')
+        return { stdout: JSON.stringify(kittyLs) };
+      throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+    },
+  });
+  const focused = await delivery.focused();
+  assert.equal(focused.agent, 'Codex');
+  const auto = await delivery.automatic();
+  assert.equal(auto.agent, 'Codex');
+});
+
+test('multi-tab terminal without kitty socket ranks by recent TTY activity, honors requestedAgent, and provides candidates', async () => {
+  const kittyWindow = {
+    address: '0x75462',
+    class: 'kitty',
+    pid: 75462,
+    title: 'Polish UI',
+    mapped: true,
+    focusHistoryID: 0,
+  };
+  const backgroundClaude = {
+    address: '0x99999',
+    class: 'kitty',
+    pid: 99999,
+    title: '✳ Claude Code',
+    mapped: true,
+    focusHistoryID: 1,
+  };
+  const psOutput = [
+    '75462 1 kitty tty1 Sl+ kitty',
+    '100 75462 zsh pts/4 Ss zsh',
+    '101 100 claude pts/4 Sl+ claude',
+    '200 75462 zsh pts/0 Ss zsh',
+    '201 200 codex pts/0 Sl+ codex',
+    '300 75462 zsh pts/2 Ss zsh',
+    '301 300 agy pts/2 Sl+ agy',
+  ].join('\n');
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { HYPRLAND_INSTANCE_SIGNATURE: 'test' },
+    statTty: (tty) => ({ 'pts/4': 1000, 'pts/0': 3000, 'pts/2': 2000 })[tty] || 0,
+    run: async (command, args) => {
+      if (command === 'hyprctl' && args.includes('activewindow'))
+        return { stdout: JSON.stringify(kittyWindow) };
+      if (command === 'hyprctl' && args.includes('clients'))
+        return { stdout: JSON.stringify([kittyWindow, backgroundClaude]) };
+      if (command === 'ps') return { stdout: psOutput };
+      return { stdout: '' };
+    },
+  });
+  const auto = await delivery.automatic();
+  assert.equal(auto.address, '0x75462');
+  assert.equal(auto.agent, 'Codex');
+  assert.deepEqual(auto.candidates, ['Codex', 'AGY', 'Claude']);
+  const requested = await delivery.automatic('claude');
+  assert.equal(requested.address, '0x75462');
+  assert.equal(requested.agent, 'Claude');
+  assert.deepEqual(requested.candidates, ['Claude']);
 });

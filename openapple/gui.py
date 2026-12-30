@@ -58,7 +58,7 @@ def desktop_root() -> Path:
     locator = data_directory() / "desktop.json"
     if locator.exists():
         try:
-            candidates.append(Path(json.loads(locator.read_text())["root"]))
+            candidates.append(Path(json.loads(locator.read_text(encoding="utf-8"))["root"]))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise DesktopUnavailable(f"Invalid desktop locator {locator}: {exc}") from exc
     for candidate in candidates:
@@ -94,9 +94,11 @@ def ensure_tray_running() -> bool:
             stdout=log,
             stderr=log,
             start_new_session=os.name != "nt",
+            # Give the tray its own hidden console so closing the caller's terminal leaves it running.
+            creationflags=0x08000200 if os.name == "nt" else 0,  # NO_WINDOW | NEW_PROCESS_GROUP
             env={**os.environ, "OPENAPPLE_PYTHON": sys.executable},
         )
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
             if bridge_request("GET", "/health") == {"application": "openapple", "protocol": 1}:

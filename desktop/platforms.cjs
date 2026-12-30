@@ -1,7 +1,79 @@
 'use strict';
 const path = require('node:path');
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
 
-function nativeAdapter(platform, environment, command) {
+const windowsHelper = (...args) => [
+  '-NoProfile',
+  '-NonInteractive',
+  // Windows clients default to Restricted, which refuses every script file. This applies
+  // to this one process only; a Group Policy setting still takes precedence.
+  '-ExecutionPolicy',
+  'Bypass',
+  '-File',
+  path.join(__dirname, 'native', 'windows.ps1'),
+  ...args,
+];
+
+// One long-lived PowerShell answers every request; a fresh one per step costs over a second each.
+class WindowsSession {
+  constructor(start = spawn) {
+    this.start = start;
+    this.sequence = 0;
+    this.pending = new Map();
+  }
+  open() {
+    const child = this.start('powershell.exe', windowsHelper('serve'), {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let detail = '';
+    child.stderr.on('data', (chunk) => (detail = (detail + chunk).slice(-1000)));
+    const ended = (error) => {
+      if (this.child !== child) return;
+      this.child = null;
+      const reason = error?.message || detail.trim() || 'it exited';
+      for (const { reject } of this.pending.values())
+        reject(new Error(`Windows input helper stopped: ${reason}`));
+      this.pending.clear();
+    };
+    child.on('error', ended);
+    child.on('close', () => ended());
+    child.stdin.on('error', () => {});
+    readline.createInterface({ input: child.stdout }).on('line', (line) => {
+      const reply = JSON.parse(line);
+      const waiting = this.pending.get(reply.id);
+      this.pending.delete(reply.id);
+      if (reply.error) waiting?.reject(new Error(reply.error));
+      else waiting?.resolve(reply.value);
+    });
+    // Never keep the desktop alive just for the helper.
+    for (const handle of [child, child.stdin, child.stdout, child.stderr]) handle.unref?.();
+    this.child = child;
+  }
+  request(action, value, timeout = 10000) {
+    if (!this.child) this.open();
+    const { child } = this;
+    const id = ++this.sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        // Its state is unknown, so end it rather than let late input arrive somewhere else.
+        this.child = null;
+        this.pending.delete(id);
+        child.kill();
+        reject(new Error('Windows input helper timed out'));
+      }, timeout);
+      const settle = (done) => (result) => {
+        clearTimeout(timer);
+        done(result);
+      };
+      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
+      child.stdin.write(`${id} ${action} ${Buffer.from(value, 'utf8').toString('base64')}\n`);
+    });
+  }
+}
+
+function nativeAdapter(platform, environment, command, session = null) {
   if (
     platform === 'linux' &&
     !environment.WAYLAND_DISPLAY &&
@@ -49,25 +121,21 @@ function nativeAdapter(platform, environment, command) {
         ['-l', 'JavaScript', path.join(__dirname, 'native', 'macos.js'), action, value],
         10000,
       );
+    if (session) return session.request(action, value);
     return command(
       'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-File',
-        path.join(__dirname, 'native', 'windows.ps1'),
-        action,
-        Buffer.from(value, 'utf8').toString('base64'),
-      ],
+      windowsHelper(action, Buffer.from(value, 'utf8').toString('base64')),
       10000,
     );
   };
   return {
+    warm: async () => session?.request('active', ''),
     active: async () => JSON.parse(await invoke('active')),
     list: async () => JSON.parse(await invoke('list')),
     focus: (target) => invoke('focus', JSON.stringify(target)),
-    type: (message) => invoke('type', message),
-    enter: () => invoke('enter'),
+    type: (message, { address, pid }) =>
+      invoke('type', JSON.stringify({ address, pid, text: message })),
+    enter: ({ address, pid }) => invoke('enter', JSON.stringify({ address, pid })),
   };
 }
-module.exports = { nativeAdapter };
+module.exports = { nativeAdapter, WindowsSession };

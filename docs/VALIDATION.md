@@ -12,6 +12,21 @@ Local validation on 2026-11-15 used Python 3.13.14, MCP 1.30.0, Node 22.23.2, an
 
 The restricted execution sandbox blocked local socket binding and AnyIO thread IPC. Network/process integration suites were rerun with the required local execution permission and passed. Tests never used the user's orchard or agent configuration.
 
+## Update, 2026-12-30
+
+- `npm run test:desktop` could exit successfully after Electron died partway, so the headless Electron result above should not be relied on for steps after a crash. The check now fails unless every assertion runs. Fixing it exposed a real defect, now corrected: switching a generic feed between agents with Tab was rejected by the backend.
+- With those fixes, on Linux: 63 Python tests, 35 Node tests, and the full headless Electron check pass. The Electron check also passes in a clean Debian container on a virtual X11 display, the setup CI now uses.
+- A global npm install from the packed archive, `setup claude`, `status`, `doctor`, and `uninstall` were run as a new user in that container. Existing agent configuration was preserved and backed up. The container had no desktop, so this did not exercise the app window.
+- Windows, natively, in a virtual machine (Windows 11 Enterprise Evaluation build 26300, standard user rights, Node 22.24.0, Python 3.13.9, Electron 45.3.2, one 1280x800 display):
+  - `npm run test:windows`: 13 of 13. Real mouse clicks and keys, with a stand-in agent recording what it received, in the classic console and Windows Terminal: exact Unicode message and Enter, minimized and maximized windows, changing the apple with the keyboard, two agents, an agent and a plain shell in separate Windows Terminal windows, a terminal closed before the click, another window taking focus, Escape, and MCP petitions that type nothing. The click tests also passed at 150% scaling.
+  - Python tests, Node tests, lint, types, formatting, wheel/npm artifact and isolated-install checks pass.
+  - Global install from the packed archive, `setup`, `status`, `doctor`, `uninstall`, `feed` starting the desktop, a second launch joining the first, and an occupied port. `install.ps1` under PowerShell 5.1 in a folder with a space, with only the `py` launcher available.
+  - Claude Code 2.1.358 in Windows Terminal, connected to a local stand-in for the Anthropic API: OpenApple found it by its task title, chose a Pink Lady for "Fix the login page styling", and typed one submitted message. Claude Code's request contained the message and the MCP server's instructions. No model replied, so the wording of a real reaction is untested.
+  - Codex 0.180.0 and Gemini CLI 0.74.1, each connected to a local stand-in for its API, open side by side in Windows Terminal: OpenApple told them apart although neither title names the agent, and each received its message as one submitted prompt. Codex's requests carried the MCP server's instructions. Gemini CLI's carried only the tool description, which also says how to react.
+  - AGY 1.6.6 was installed and its window recognized, but it needs a Google sign-in before it accepts a message.
+  - The tray menu's Apple list: opened and clicked with the mouse; the choice was saved.
+  - Not covered: replies from a real model in any agent, delivery to AGY, several monitors, Windows 10, ARM, Narrator, a Group Policy that blocks scripts, and terminals running as administrator.
+
 ## Native checks before claiming platform support
 
 For each claimed OS/display-server combination, record OS version, Electron/Python versions, date, result, and any limitation. Mark a platform experimental until its native run is complete.
@@ -41,4 +56,4 @@ Run the complete commands in CONTRIBUTING.md, then inspect the CI artifacts. Ver
 
 ## Restored-flow platform acceptance
 
-X11, macOS, and Windows adapters have contract tests with fake OS commands, not native acceptance results. Before promotion, test each adapter with Unicode gift text, a closed/renamed terminal, changed focus during input, denied permissions, missing utilities, multiple windows, and repeated clicks. Verify macOS Accessibility/Automation permissions and Windows execution policy/input integrity failures produce actionable errors. Confirm the terminal receives one message and the agent authors its own response. No browser or unrelated desktop app should receive direct input.
+The X11 and macOS adapters have contract tests with fake OS commands, not native acceptance results. The Windows adapter passed the native run recorded above. Before promotion, test each adapter with Unicode gift text, a closed/renamed terminal, changed focus during input, denied permissions, missing utilities, multiple windows, and repeated clicks. Verify macOS Accessibility/Automation permissions and Windows execution policy/input integrity failures produce actionable errors. Confirm the terminal receives one message and the agent authors its own response. No browser or unrelated desktop app should receive direct input.

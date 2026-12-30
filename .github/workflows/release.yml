@@ -25,7 +25,7 @@ jobs:
       - run: python -m ruff check openapple tests
       - run: python -m ruff format --check openapple tests
       - run: python -m mypy openapple
-      - run: npm run test:desktop
+      - run: OPENAPPLE_TEST_PLATFORM=x11 xvfb-run -a npm run test:desktop
       - run: python -m build --no-isolation
       - run: npm pack
       - run: python scripts/check_artifacts.py

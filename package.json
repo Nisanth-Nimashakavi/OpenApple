@@ -1,7 +1,15 @@
 {
   "name": "@lordnimnim/openapple",
   "version": "0.4.0",
-  "description": "Feed Claude, AGY, and Codex a crisp apple when they finish a task \u2014 the benevolent opposite of OpenWhip",
+  "description": "Feed Claude, Codex, Gemini, and AGY a crisp apple when they finish a task — the benevolent opposite of OpenWhip",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Nisanth-Nimashakavi/OpenApple.git"
+  },
+  "homepage": "https://github.com/Nisanth-Nimashakavi/OpenApple#readme",
+  "bugs": {
+    "url": "https://github.com/Nisanth-Nimashakavi/OpenApple/issues"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -15,6 +23,7 @@
     "test": "node --test tests/desktop.test.cjs tests/delivery.test.cjs",
     "check": "node scripts/check_syntax.cjs",
     "test:desktop": "node scripts/check_desktop.cjs",
+    "test:windows": "node scripts/check_windows.cjs",
     "format:check": "prettier --check main.js preload.js overlay.js overlay.css \"desktop/*.cjs\" \"desktop/native/*.js\" \"bin/*.js\" \"tests/*.cjs\" \"scripts/*.cjs\""
   },
   "keywords": [
@@ -24,6 +33,7 @@
     "claude",
     "antigravity",
     "codex",
+    "gemini",
     "agent",
     "openapple",
     "openwhip"
@@ -53,8 +63,6 @@
     "CHANGELOG.md",
     "docs/ARCHITECTURE.md",
     "docs/VALIDATION.md",
-    "docs/FIX_STATUS.md",
-    "docs/QUALITY_REVIEW.md",
     "CONTRIBUTING.md"
   ],
   "dependencies": {

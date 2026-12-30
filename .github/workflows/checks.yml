@@ -33,7 +33,7 @@ jobs:
       - run: npm run format:check
       - run: npm run check
       - run: npm test
-      - run: npm run test:desktop
+      - run: OPENAPPLE_TEST_PLATFORM=x11 xvfb-run -a npm run test:desktop
         if: runner.os == 'Linux' && matrix.python == '3.13'
       - run: python -m build --no-isolation
       - run: npm pack

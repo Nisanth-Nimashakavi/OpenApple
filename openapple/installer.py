@@ -28,6 +28,7 @@ def get_agent_config_paths() -> dict[str, list[Path]]:
         "agy": [
             Path(os.environ.get("OPENAPPLE_AGY_CONFIG", str(home / ".gemini" / "config" / "mcp_config.json")))
         ],
+        "gemini": [Path(os.environ.get("OPENAPPLE_GEMINI_CONFIG", str(home / ".gemini" / "settings.json")))],
         "codex": [Path(os.environ.get("OPENAPPLE_CODEX_CONFIG", str(codex / "config.toml")))],
     }
 
@@ -235,4 +236,6 @@ def run_doctor(*, json_output: bool = False) -> int:
         print("OpenApple Environment Doctor")
         for key, value in checks.items():
             print(f"{key}: {value}")
+        if checks["desktop"] == "not running":
+            print("Start the desktop with: openapple")
     return 0 if checks["mcp"] and checks["node"] and checks["desktop"] == "ready" else 1

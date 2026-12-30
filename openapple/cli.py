@@ -1,6 +1,7 @@
 """Human-facing CLI. The desktop package owns the `openapple` command."""
 
 import argparse
+import io
 import json
 import shlex
 import sqlite3
@@ -10,9 +11,14 @@ import sys
 from openapple import __version__
 from openapple.engine import LedgerError, OpenAppleEngine
 from openapple.gui import DesktopUnavailable, launch_gui
+from openapple.varieties import suggest_variety
 
 
 def main() -> int:
+    # History contains emoji and agent titles, which legacy Windows code pages cannot print.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
         prog="openapple", description="Human-reviewed apple rewards for AI agents"
     )
@@ -21,11 +27,13 @@ def main() -> int:
     feed = sub.add_parser("feed", help="Submit work and wait for human review")
     feed.add_argument("task", nargs="?", default="Good job on the task!")
     feed.add_argument("--agent", "-a", default="Agent")
-    feed.add_argument("--variety", "-v", default="Honeycrisp")
+    feed.add_argument("--variety", "-v", help="Default: matched to the task")
     feed.add_argument("--timeout", type=int, default=300)
     for command in ("setup", "install", "uninstall"):
         setup = sub.add_parser(command, help=f"{command.title()} selected agent integrations")
-        setup.add_argument("target", nargs="?", default="all", choices=["all", "claude", "agy", "codex"])
+        setup.add_argument(
+            "target", nargs="?", default="all", choices=["all", "claude", "agy", "codex", "gemini"]
+        )
         setup.add_argument("--dry-run", action="store_true")
     doctor = sub.add_parser("doctor", help="Inspect runtime and registration health")
     doctor.add_argument("--json", action="store_true")
@@ -55,7 +63,11 @@ def main() -> int:
             print(json.dumps(OpenAppleEngine().state, indent=2, ensure_ascii=False))
         elif args.command == "feed":
             result = launch_gui(
-                task=args.task, agent=args.agent, variety=args.variety, wait=True, timeout=args.timeout
+                task=args.task,
+                agent=args.agent,
+                variety=args.variety or suggest_variety(args.task),
+                wait=True,
+                timeout=args.timeout,
             )
             print(f"Review {result['state']}: {result['task']} ({result['id']})")
             return 0 if result["state"] == "approved" else 2

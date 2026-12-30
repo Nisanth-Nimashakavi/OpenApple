@@ -6,8 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const http = require('node:http');
+const { spawnSync } = require('node:child_process');
 const { Backend } = require('../desktop/backend.cjs');
 const { Reviews } = require('../desktop/reviews.cjs');
+const { trayMenu } = require('../desktop/menu.cjs');
 const { credentials, startBridge } = require('../desktop/bridge.cjs');
 
 function request(options, method, route, data, overrides = {}) {
@@ -207,4 +209,52 @@ test('backend startup failure carries the actual cause to the desktop', async (t
   );
   t.after(() => failing.close());
   await assert.rejects(failing.call('health'), /Legacy totals disagree with history/);
+});
+
+test(
+  'the installed command starts Electron with its arguments',
+  { skip: process.platform !== 'linux' },
+  () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'openapple-launcher-'));
+    fs.writeFileSync(path.join(dist, 'electron'), '#!/bin/sh\necho "started $2"\nexit 4\n', {
+      mode: 0o755,
+    });
+    const result = spawnSync(process.execPath, ['bin/openapple.js', '--tray-only'], {
+      cwd: path.resolve(__dirname, '..'),
+      encoding: 'utf8',
+      env: { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: dist, OPENAPPLE_DATA_DIR: dist },
+    });
+    assert.equal(result.stdout.trim(), 'started --tray-only', result.stderr);
+    assert.equal(result.status, 4);
+    fs.rmSync(dist, { recursive: true });
+  },
+);
+
+test('the tray menu picks one apple or matches the work', () => {
+  const chosen = [];
+  const build = (choice) =>
+    trayMenu({
+      total: 3,
+      choice,
+      varieties: [
+        { name: 'Fuji', emoji: '🍎' },
+        { name: 'Granny Smith', emoji: '🍏' },
+      ],
+      choose: (name) => chosen.push(name),
+    }).find((item) => item.submenu);
+  const auto = build('');
+  assert.equal(auto.label, 'Apple: Auto');
+  assert.deepEqual(
+    auto.submenu.map((item) => item.checked),
+    [true, false, false],
+  );
+  const pinned = build('Granny Smith');
+  assert.equal(pinned.label, 'Apple: Granny Smith');
+  assert.deepEqual(
+    pinned.submenu.map((item) => item.checked),
+    [false, false, true],
+  );
+  pinned.submenu[1].click();
+  pinned.submenu[0].click();
+  assert.deepEqual(chosen, ['Fuji', '']);
 });

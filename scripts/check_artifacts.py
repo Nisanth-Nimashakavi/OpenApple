@@ -41,6 +41,7 @@ with tarfile.open(archive) as built:
         "desktop/delivery.cjs",
         "desktop/application.cjs",
         "desktop/feeding.cjs",
+        "desktop/menu.cjs",
         "desktop/platforms.cjs",
         "desktop/native/macos.js",
         "desktop/native/windows.ps1",

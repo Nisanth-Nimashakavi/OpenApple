@@ -6,9 +6,17 @@ from openapple.config import get_orchard_level
 from openapple.dialogs import prompt_operator
 from openapple.engine import OpenAppleEngine
 from openapple.gui import DesktopUnavailable
-from openapple.varieties import get_variety, list_varieties
+from openapple.varieties import get_variety, list_varieties, suggest_variety
 
-mcp = FastMCP("OpenApple")
+INSTRUCTIONS = """OpenApple lets the human reward your work with an apple.
+
+A chat message like "🍎 You get a Honeycrisp!" means the human just fed you that apple by hand.
+Reply with one short, warm, playful reaction in your own voice that mentions the variety, and
+acknowledge any feedback after it. It is a reward, not a task: do not start new work, call tools,
+or petition for another apple because of it.
+"""
+
+mcp = FastMCP("OpenApple", instructions=INSTRUCTIONS)
 
 
 def chat_recipient(agent_name: str) -> str:
@@ -32,17 +40,21 @@ def chat_recipient(agent_name: str) -> str:
 
 
 @mcp.tool()
-async def petition_for_apple(
-    task_summary: str, variety: str = "Honeycrisp", agent_name: str = "Agent"
-) -> str:
+async def petition_for_apple(task_summary: str, variety: str = "", agent_name: str = "Agent") -> str:
     """Ask the human to review completed work. Waits up to five minutes.
 
     Only the operator's explicit approval earns a reward. Rejection, cancellation,
     expiry and unavailable desktop return their actual outcome. Cultivar buffs
-    are playful labels, not changes to model weights or capabilities.
+    are playful labels, not changes to model weights or capabilities. Leave variety
+    empty to match it to the work; the operator may still give a different one.
+
+    If the human's chat message is "🍎 You get a <variety>!", they already fed you: reply with
+    a short, playful reaction and do not call this tool.
     """
     try:
-        result = await prompt_operator(task_summary, chat_recipient(agent_name), variety)
+        result = await prompt_operator(
+            task_summary, chat_recipient(agent_name), variety.strip() or suggest_variety(task_summary)
+        )
     except (DesktopUnavailable, TimeoutError) as exc:
         return f"Review unavailable; no approval confirmed. Check the orchard before retrying. {exc}"
     if result["state"] == "approved":

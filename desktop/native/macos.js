@@ -52,8 +52,13 @@ function run(argv) {
       .find((w) => String(target.pid) + ':' + String(w.id()) === target.address);
     if (!window) throw new Error('Terminal window closed');
     window.actions.byName('AXRaise').perform();
-  } else if (action === 'type') events.keystroke(argv[1]);
-  else if (action === 'enter') events.keyCode(36);
-  else throw new Error('Unknown delivery action');
+  } else if (action === 'type' || action === 'enter') {
+    // Checked in the process that types, so a focus change cannot slip in between.
+    const request = JSON.parse(argv[1]);
+    const front = events.applicationProcesses.whose({ frontmost: true })()[0];
+    if (!front || front.unixId() !== request.pid) throw new Error('Focus changed; nothing typed');
+    if (action === 'type') events.keystroke(request.text);
+    else events.keyCode(36);
+  } else throw new Error('Unknown delivery action');
   return '';
 }

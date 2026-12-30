@@ -1,34 +1,40 @@
 # OpenApple 🍎
 
-The benevolent opposite of OpenWhip. Your coding agent did great—feed it a crisp apple and let it enjoy the crunch in chat.
+Your coding agent did great. Feed it an apple.
 
-A floating apple follows your cursor. Click to feed it: bite marks, juice, stars, and a satisfying crunch. The app automatically finds an agent terminal and sends the gift there so the agent can react in its own voice. A reward is recorded **only after your click**. Cultivar “buffs” are playful celebration labels; this software does not modify model weights or extend a model's context.
+OpenApple puts an apple on your cursor. Click to take a bite, with juice, stars, and a crunch, and it types a thank-you into your agent's terminal so the agent can react in its own words. It works with Claude Code, Codex, Gemini CLI, and AGY. Typing into the terminal depends on your desktop; see [support](#support-and-validation). It is the benevolent opposite of OpenWhip.
 
+Agents can also ask for an apple themselves through MCP, but only your click records one. The cultivar "buffs" are jokes: nothing here changes a model's weights, context, or abilities.
 
+https://github.com/user-attachments/assets/00456121-17e3-476b-9f01-c222909c0b6b
 
 ## Install
 
-Requires **Node.js 22+**, **Python 3.10+ with venv/pip**, and a desktop session.
+You need **Node.js 22+**, **Python 3.10+** (with `venv` and `pip`), and a desktop session.
 
 ```sh
 npm install -g @lordnimnim/openapple
-openapple setup
-openapple
+openapple setup      # connects Claude Code, Codex, Gemini CLI and AGY
+openapple            # puts an apple on your cursor and adds the tray icon
 ```
 
-The source tree is preparing **0.4.0**; until that version is published, test this checkout with `npm ci`, then `node bin/openapple.js setup` and `node bin/openapple.js`. Setup installs the Python backend into `~/.openapple/runtime`, registers its exact interpreter with selected agents, and records where the desktop lives. It does not install global agent instructions. Restart the agent after setup.
+Restart your agent after setup so it loads the new tools. On Linux, typing into the terminal also needs `wtype` (Hyprland) or `xdotool` (X11).
 
-**Upgrading from 0.3.x:** quit the old tray and restart all agent MCP servers before using 0.4.0. Old processes still write the JSON ledger; they must not run alongside the SQLite version. Keep the retained JSON and migration backup until you have verified your history.
+`setup` installs a private Python environment in `~/.openapple/runtime` and adds an `openapple` entry to each agent's MCP config, backing up any existing file first. It does not install global agent instructions.
 
-To configure one agent or preview changes:
+**Upgrading from 0.3.x:** quit the old tray and restart every agent before using 0.4.0. Old processes still write the JSON ledger and must not run alongside the SQLite version. Keep the old JSON and its backup until you have checked your history.
+
+If you installed with `sudo`, setup may ask you to run one more `sudo` command to unpack the desktop app; it prints the exact line.
+
+To connect a single agent, preview changes, or undo them:
 
 ```sh
-openapple setup codex --dry-run
 openapple setup codex
+openapple setup codex --dry-run
 openapple uninstall codex
 ```
 
-Dry-run does not bootstrap or modify configuration; it requires an existing backend environment. Existing valid config is backed up before updates. Malformed config is left untouched and produces a failing exit code. Uninstall removes OpenApple's registration and leaves other servers and reward history in place.
+Dry-run changes nothing, and works only after `setup` has run once. Existing valid config is backed up before updates. Malformed config is left untouched and produces a failing exit code. Uninstall removes OpenApple's registration and leaves other servers and reward history in place.
 
 ## Use
 
@@ -39,19 +45,21 @@ openapple doctor --json
 openapple --help
 ```
 
-Click the tray icon (or run `openapple`) to spawn the floating apple. Click or press Enter/Space to feed it; Escape/right-click drops it. Clicking the tray again drops the held apple. The original canvas animation, three crunch sounds, and simple tray menu are restored—no panel, form, or recipient picker.
+Click the tray icon (or run `openapple`) to spawn the floating apple. Click or press Enter/Space to feed it; Escape/right-click drops it. Clicking the tray again drops the held apple. The original canvas animation, three crunch sounds, and simple tray menu are restored.
 
-OpenApple automatically selects a recognized agent terminal, using the focused window first and the original recent-window/process fallback on Hyprland. Keep the intended agent terminal/tab active. As in the original, an apple can be crunched and recorded when no agent is detected, but no keyboard message is sent in that case.
+The apple matches the work by default: OpenApple reads the chat's terminal title (or the task you pass to `feed`) and gives, for example, a Pink Lady for UI work, a Golden Delicious for docs, or a Honeycrisp when nothing fits. The title is matched locally against a word list. To always give the same apple, open the tray menu and pick one under **Apple**; choose **Auto** there to go back. A picked apple also replaces the variety an agent asked for. While an apple is on your cursor, Up/Down changes just that one.
+
+The terminal receives only a short message such as `🍎 You get a Honeycrisp!`; the MCP server's instructions tell the agent how to react, so agents without OpenApple's MCP server respond however they like.
+
+OpenApple automatically selects a recognized agent terminal, using the focused window first and the original recent-window/process fallback on Hyprland. Keep the intended agent terminal/tab active. On Hyprland, if more than one agent is running in the chosen terminal, the badge offers **Tab to Switch**: press Tab to move the apple to the next agent before you click. An apple requested for a specific agent (`--agent codex`) stays with that agent.
+
+As in the original, an apple can be crunched and recorded when no agent is detected, but no keyboard message is sent in that case.
 
 For MCP, setup registers four tools: `petition_for_apple`, `feed_apple` (an alias requiring the same review), `view_orchard`, and `list_apple_varieties`. An approved petition returns the apple to the **same requesting conversation**, with the variety, celebration buff, human feedback, and an explicit request for the agent to react in its next chat message. The app does not fabricate a chat reply. Rejections, cancellation, and expiry report their actual outcome. A headless agent can reach an already-running desktop under the same user/data directory; without a desktop the tool reports unavailable and grants nothing.
 
-Direct delivery has adapters for Hyprland (`hyprctl` + `wtype`), Linux X11 (`xdotool`), macOS (System Events), and Windows (PowerShell + Win32 Unicode input). **The new X11/macOS/Windows adapters remain experimental until native acceptance checks pass.** macOS requires Accessibility/Automation permission for the host launching OpenApple; Windows policy may block PowerShell scripts or input into elevated terminals. Failures are reported without replaying the message.
+Direct delivery has adapters for Hyprland (`hyprctl` + `wtype`), Linux X11 (`xdotool`), macOS (System Events), and Windows (PowerShell + Win32 Unicode input). **X11 and macOS are experimental: their adapters have not passed native checks yet.** Windows passed native checks in Windows Terminal and the classic console on Windows 11. macOS requires Accessibility/Automation permission for the host launching OpenApple; on Windows, the helper script runs with a process-only execution policy bypass, but Group Policy can still block it, and Windows blocks input into terminals running as administrator. Failures are reported without replaying the message.
 
-Only eligible terminals are considered for direct delivery; browser chats and unrelated applications are excluded. Keep the intended agent input selected: terminal panes are not inspected, and multiple agent tabs in one terminal process can make the original automatic selection ambiguous. Other Wayland compositors use MCP. History records the named recipient and delivery outcome separately.
-
-## Example usage
-
-https://github.com/user-attachments/assets/00456121-17e3-476b-9f01-c222909c0b6b
+Only eligible terminals are considered for direct delivery; browser chats and unrelated applications are excluded. On Windows, a terminal is recognized by an agent name in its title, or by matching its title to the console of a running agent; if a plain shell has the same title, it is skipped. Keep the intended agent input selected, and answer any permission question first, because OpenApple presses Enter after its message: terminal panes are not inspected, and multiple agent tabs in one terminal process can make the original automatic selection ambiguous. Other Wayland compositors use MCP. History records the named recipient and delivery outcome separately.
 
 ## Storage and runtime settings
 
@@ -66,7 +74,7 @@ SQLite holds requests, decisions, and history under `~/.openapple`. Existing `le
 | `OPENAPPLE_HEADLESS=1` | Disable desktop auto-start; use an existing bridge or report unavailable. |
 | `OPENAPPLE_SOUND=0` | Force celebrations muted. |
 | `CODEX_HOME` | Locate Codex configuration in a non-default directory. |
-| `OPENAPPLE_CLAUDE_CONFIG`, `OPENAPPLE_AGY_CONFIG`, `OPENAPPLE_CODEX_CONFIG` | Override individual config file locations. |
+| `OPENAPPLE_CLAUDE_CONFIG`, `OPENAPPLE_AGY_CONFIG`, `OPENAPPLE_CODEX_CONFIG`, `OPENAPPLE_GEMINI_CONFIG` | Override individual config file locations. |
 
 A Python-only install provides `openapple-cli` and `openapple-server`, with no desktop assets or conflicting `openapple` command. Install the npm desktop separately for human review. An MCP-only orchard query works without a desktop.
 
@@ -76,17 +84,25 @@ A Python-only install provides `openapple-cli` and `openapple-server`, with no d
 | --- | --- |
 | Python domain, MCP stdio, bridge and packaged entry points | Automated integration tests; see CI for completed runs. |
 | Linux/macOS/Windows Python and Node logic | CI matrix configured; local results are in [validation notes](docs/VALIDATION.md). |
-| Native desktop on macOS/Windows and compositor-specific Linux behavior | Experimental pending the manual matrix. |
-| Manual chat delivery | Hyprland, X11, macOS, and Windows adapters implemented; automated tests use stubbed OS input. Native acceptance remains part of the manual checklist. |
+| Native desktop and chat delivery on Windows | Passed on one Windows 11 virtual machine (2026-12-30) with a stand-in agent, and with Claude Code, Codex and Gemini CLI connected to a stand-in model; see [validation notes](docs/VALIDATION.md). |
+| Native desktop and chat delivery on macOS and Linux X11 | Experimental; no native acceptance results yet. |
+| Desktop renderer, click-to-feed and MCP reply | Automated in real Electron on Linux, with OS typing stubbed. |
 
 Do not infer native platform validation from a passing headless test. This project uses local OS-user permissions; it does not isolate hostile code already executing as your account. The authenticated bridge binds only to loopback and never exposes an HTTP approval endpoint. Details: [architecture and trust boundary](docs/ARCHITECTURE.md).
 
-For failures, run `openapple doctor --json`, check `~/.openapple/desktop.log`, and confirm the desktop and agent use the same data directory and port. Never share `bridge.token` or private task history in bug reports.
+On some Linux distributions, including recent Ubuntu, the app may stop with `The SUID sandbox helper binary was found, but is not configured correctly`. Electron's sandbox needs this one-time fix, using the `chrome-sandbox` path printed in the error:
+
+```sh
+sudo chown root:root /path/to/chrome-sandbox
+sudo chmod 4755 /path/to/chrome-sandbox
+```
+
+For other failures, run `openapple doctor --json`, check `~/.openapple/desktop.log`, and confirm the desktop and agent use the same data directory and port. Never share `bridge.token` or private task history in bug reports.
 
 An older Python launcher may still point to an editable checkout. Pulling updated source does not install new dependencies into that interpreter. Help, version, and status remain available; commands needing a missing runtime dependency print a repair command using the launcher's exact Python executable. Run that command in the indicated environment, then restart any running MCP servers. For new installations, use the npm launcher and `openapple setup` to manage the isolated runtime.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for reproducible setup, tests, lint/type checks, and artifact validation. [CHANGELOG.md](CHANGELOG.md) describes breaking changes; the [original review](docs/QUALITY_REVIEW.md) and [fix status](docs/FIX_STATUS.md) preserve the reasoning behind the changes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for reproducible setup, tests, lint/type checks, and artifact validation. [CHANGELOG.md](CHANGELOG.md) describes breaking changes; the [original review](https://github.com/Nisanth-Nimashakavi/OpenApple/blob/main/docs/QUALITY_REVIEW.md) and [fix status](https://github.com/Nisanth-Nimashakavi/OpenApple/blob/main/docs/FIX_STATUS.md) preserve the reasoning behind the changes.
 
 MIT licensed. The apple illustration, celebrations, and local-first experience remain the heart of the project.

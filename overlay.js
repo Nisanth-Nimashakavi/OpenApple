@@ -52,8 +52,31 @@ let floatTexts = [];
 let taskSummary = 'Good job on the task!';
 let variety = 'Honeycrisp';
 let currentAgent = 'CLAUDE';
+let candidateAgents = [];
 let lastActiveTime = Date.now();
 let currentDetails = {};
+
+// ── Apple Variety ───────────────────────────────────────────────────────────
+let varieties = [];
+// [highlight, body, shadow]; every other apple keeps the original red.
+const SKINS = {
+  'Granny Smith': ['#b9f06a', '#6fb52c', '#33691e'],
+  'Golden Delicious': ['#fff59d', '#e0c02f', '#94780f'],
+  'Golden Apple': ['#fff8c4', '#ffc107', '#b26a00'],
+  'Pink Lady': ['#ff9db5', '#e0446f', '#8a1640'],
+};
+const skin = () => SKINS[variety] || ['#ff5252', '#d32f2f', '#8e0000'];
+
+function chooseVariety(name) {
+  if (!busy && apple.state === 'held' && name) variety = name;
+}
+function stepVariety(step) {
+  if (!varieties.length) return;
+  // An apple outside the known list steps to the first or last one.
+  const index = varieties.indexOf(variety);
+  const next = index < 0 ? (step > 0 ? 0 : -1) : index + step;
+  chooseVariety(varieties.at(next % varieties.length));
+}
 
 // ── Input Listeners ─────────────────────────────────────────────────────────
 document.addEventListener('mousemove', (e) => {
@@ -78,6 +101,12 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     cancel();
+  } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && apple.state === 'held') {
+    e.preventDefault();
+    stepVariety(e.key === 'ArrowDown' ? 1 : -1);
+  } else if (e.key === 'Tab' && apple.state === 'held' && candidateAgents.length > 1) {
+    e.preventDefault();
+    cycleAgent();
   } else if (e.key === 'Enter' || e.key === ' ') {
     if (apple.state === 'held') feed();
   }
@@ -85,11 +114,34 @@ document.addEventListener('keydown', (e) => {
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 let busy = false;
+let switchPromise = null;
+async function cycleAgent() {
+  if (busy || apple.state !== 'held' || candidateAgents.length < 2) return;
+  const currentIndex = candidateAgents.findIndex(
+    (name) => name.toUpperCase() === currentAgent.toUpperCase(),
+  );
+  const nextAgent = candidateAgents[(currentIndex + 1) % candidateAgents.length];
+  const pending = (async () => {
+    try {
+      const updated = await window.bridge.switchAgent(currentDetails.id, nextAgent);
+      currentDetails.agent = updated.agent;
+      currentDetails.recipient = updated.recipient;
+      currentAgent = (updated.agent || nextAgent).toUpperCase();
+    } catch (error) {
+      window.bridge.reportError(error.message);
+    } finally {
+      if (switchPromise === pending) switchPromise = null;
+    }
+  })();
+  switchPromise = pending;
+  await pending;
+}
 async function feed() {
   if (busy || apple.state !== 'held') return;
   busy = true;
   try {
-    await window.bridge.feedApple(currentDetails.id);
+    if (switchPromise) await switchPromise;
+    await window.bridge.feedApple(currentDetails.id, variety);
   } catch (error) {
     busy = false;
     window.bridge.reportError(error.message);
@@ -107,7 +159,7 @@ function celebrate() {
   const cheers = [
     `+1 🍎 ${currentAgent} NOURISHED!`,
     `🍎 CRUNCH! GOOD JOB ${currentAgent}!`,
-    `🍎 DELICIOUS HONEYCRISP!`,
+    `🍎 DELICIOUS ${variety.toUpperCase()}!`,
     `🍎 10/10 REWARD FOR ${currentAgent}!`,
     `🍎 ${currentAgent} WELL FED & HAPPY!`,
   ];
@@ -144,7 +196,8 @@ async function cancel() {
 
 // ── Particles ───────────────────────────────────────────────────────────────
 function spawnFeedParticles(x, y) {
-  // Apple skin flakes (crimson)
+  // Apple skin flakes
+  const flake = SKINS[variety] ? skin()[1] : '#e53935';
   for (let i = 0; i < 18; i++) {
     const angle = Math.random() * Math.PI * 2;
     const speed = 3 + Math.random() * 8;
@@ -154,7 +207,7 @@ function spawnFeedParticles(x, y) {
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed - 2,
       size: 3 + Math.random() * 5,
-      color: Math.random() > 0.4 ? '#e53935' : '#ffca28',
+      color: Math.random() > 0.4 ? flake : '#ffca28',
       life: 1.0,
       decay: 0.02 + Math.random() * 0.02,
       type: 'crumb',
@@ -348,9 +401,10 @@ function drawApple() {
   // 3. Apple Body
   // Main gradient
   const grad = ctx.createRadialGradient(-10, -6, 5, 0, 5, 45);
-  grad.addColorStop(0, '#ff5252'); // bright Honeycrisp highlight
-  grad.addColorStop(0.55, '#d32f2f'); // rich crimson
-  grad.addColorStop(1, '#8e0000'); // deep shadow
+  const [highlight, body, shade] = skin();
+  grad.addColorStop(0, highlight);
+  grad.addColorStop(0.55, body);
+  grad.addColorStop(1, shade);
 
   ctx.beginPath();
   // Classic 2-lobed organic apple shape
@@ -432,7 +486,9 @@ function drawApple() {
   if (apple.state === 'held') {
     const badgeY = apple.y + bob + 54;
     const badgeTarget = currentAgent === 'UNIVERSAL' ? 'AGENT' : currentAgent;
-    const badgeText = `🍎 Click to Feed ${badgeTarget} • Esc to Drop`;
+    const switchHint = candidateAgents.length > 1 ? ' • Tab to Switch' : '';
+    const article = /^[aeiou]/i.test(variety) ? 'an' : 'a';
+    const badgeText = `🍎 Click to Feed ${badgeTarget} ${article} ${variety}${switchHint} • Esc to Drop`;
 
     ctx.save();
     ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -552,6 +608,9 @@ if (window.bridge) {
     variety = details.variety || 'Honeycrisp';
     currentAgent =
       details.agent === 'Agent' ? 'UNIVERSAL' : (details.agent || 'UNIVERSAL').toUpperCase();
+    candidateAgents =
+      details.delivery !== 'mcp' && Array.isArray(details.candidates) ? details.candidates : [];
+    switchPromise = null;
     apple.state = 'held';
     apple.x = mouseX || W / 2;
     apple.y = mouseY || H / 2;
@@ -565,12 +624,16 @@ if (window.bridge) {
 
     if (details && details.task) taskSummary = details.task;
     if (details && details.variety) variety = details.variety;
+    varieties = details.varieties || [];
     start();
   });
 
+  window.bridge.onVariety(chooseVariety);
   window.bridge.onFed(celebrate);
   window.bridge.onDismiss(() => {
     apple.state = 'idle';
+    candidateAgents = [];
+    switchPromise = null;
     cancelAnimationFrame(frame);
     frame = 0;
     ctx.clearRect(0, 0, W, H);
