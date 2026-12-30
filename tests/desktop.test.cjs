@@ -237,7 +237,7 @@ test('the tray menu picks one apple or matches the work', () => {
       total: 3,
       choice,
       varieties: [
-        { name: 'Fuji', emoji: '🍎', tag: 'features, APIs' },
+        { name: 'Fuji', emoji: '🍎', tag: 'features' },
         { name: 'Granny Smith', emoji: '🍏' },
       ],
       choose: (name) => chosen.push(name),
@@ -250,7 +250,7 @@ test('the tray menu picks one apple or matches the work', () => {
   );
   assert.deepEqual(
     auto.submenu.slice(1).map((item) => item.label),
-    ['🍎 Fuji – features, APIs', '🍏 Granny Smith'],
+    ['🍎 Fuji – features', '🍏 Granny Smith'],
   );
   const pinned = build('Granny Smith');
   assert.equal(pinned.label, 'Apple: Granny Smith');
