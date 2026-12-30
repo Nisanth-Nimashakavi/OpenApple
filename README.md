@@ -49,6 +49,23 @@ Click the tray icon (or run `openapple`) to spawn the floating apple. Click or p
 
 The apple matches the work by default: OpenApple reads the chat's terminal title (or the task you pass to `feed`) and gives, for example, a Pink Lady for UI work, a Golden Delicious for docs, or a Honeycrisp when nothing fits. The title is matched locally against a word list. To always give the same apple, open the tray menu and pick one under **Apple**; choose **Auto** there to go back. A picked apple also replaces the variety an agent asked for. While an apple is on your cursor, Up/Down changes just that one.
 
+### The apples
+
+| Apple | Auto gives it for | Joke buff |
+| --- | --- | --- |
+| 🍎 Honeycrisp | Anything that matches no other apple | Sugar Rush 🔥 |
+| 🍎 Cosmic Crisp | Debugging, refactors, CI, performance | Cosmic Endurance 🛡️ |
+| 🍏 Granny Smith | Linting, types, formatting, dead code | Acid Cleanse ⚡ |
+| 🍎 Fuji | Features, APIs, backend, databases | Honeyed Harmony 🍯 |
+| 🍏 Golden Delicious | Docs, READMEs, guides, explanations | Mellow Wisdom 📜 |
+| 🍎 Pink Lady | UI, styling, design, animations | Prismatic Sparkle 🌸 |
+| 🍎 Gala | Tests, scripts, renames, typos | Swift Spring 🍃 |
+| 🍎 McIntosh | Legacy code, migrations, upgrades | Ancient Memory 🏛️ |
+| 🍎 Envy | Releases, launches, deploys, hotfixes | Crown of Olympus 👑 |
+| ✨🍏 Golden Apple | Never automatic: you pick it for legendary work | Ascended Apotheosis ✨ |
+
+The apple changes the picture, the message, and the joke, not how the agent works.
+
 The terminal receives only a short message such as `🍎 You get a Honeycrisp!`; the MCP server's instructions tell the agent how to react, so agents without OpenApple's MCP server respond however they like.
 
 OpenApple automatically selects a recognized agent terminal, using the focused window first and the original recent-window/process fallback on Hyprland. Keep the intended agent terminal/tab active. On Hyprland, if more than one agent is running in the chosen terminal, the badge offers **Tab to Switch**: press Tab to move the apple to the next agent before you click. An apple requested for a specific agent (`--agent codex`) stays with that agent.
