@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-12-31
 
 - macOS works in Terminal and iTerm2. In 0.4.0 it could not find or feed chats there.
 - On macOS, OpenApple says which permission is missing and where to turn it on, and the apple works over full-screen apps and in every Space.
