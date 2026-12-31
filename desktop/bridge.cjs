@@ -109,6 +109,9 @@ function handler(options) {
         throw new Error('Unknown petition field');
       if (!data.request_id) throw new Error('request_id is required for retry safety');
       const source = data.source === 'mcp' ? 'mcp' : 'client';
+      const origin = req.headers['x-openapple-origin'];
+      if (source === 'mcp' && /^[1-9]\d{0,9}$/.test(origin || ''))
+        options.requested?.(data.request_id, Number(origin));
       const result = await backend.call('create', { ...data, source });
       await changed();
       send(200, result);

@@ -159,6 +159,30 @@ test('bridge rejects unauthenticated, wrong-origin, malformed and grant requests
   assert.equal((await backend.call('snapshot')).total_apples, 0);
 });
 
+test('only an agent request says which process it came from', async (t) => {
+  const { backend, directory } = fixture(t);
+  const origins = [];
+  const token = credentials(directory);
+  const options = { backend, token, port: 0, changed: async () => {} };
+  options.requested = (id, pid) => origins.push(pid);
+  const server = await startBridge(options);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const ask = (source, origin) =>
+    fetch(`http://127.0.0.1:${options.port}/petitions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-OpenApple-Origin': origin,
+      },
+      body: JSON.stringify({ task: 'Work', source, request_id: crypto.randomUUID() }),
+    });
+  assert.equal((await ask('client', '41')).status, 200);
+  assert.equal((await ask('mcp', '42; rm')).status, 200);
+  assert.equal((await ask('mcp', '43')).status, 200);
+  assert.deepEqual(origins, [43]);
+});
+
 test('HTTP cancellation resolves the correct request without awarding', async (t) => {
   const { backend, directory } = fixture(t);
   const options = { backend, token: credentials(directory), port: 0, changed: async () => {} };

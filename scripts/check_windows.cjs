@@ -82,7 +82,7 @@ fs.writeFileSync(
 process.stdout.write('\\x1b]0;'+title+'\\x07');
 console.log('Stand-in agent: '+title);
 process.stdin.setRawMode(true);process.stdin.setEncoding('utf8');
-fs.writeFileSync(log,'');
+fs.writeFileSync(log+'.pid',String(process.pid));fs.writeFileSync(log,'');
 process.stdin.on('data',d=>{fs.appendFileSync(log,d);process.stdout.write(d.replace(/\\r/g,'\\r\\n'));if(d==='\\x03')process.exit()});
 setInterval(()=>{if(fs.existsSync(log+'.stop'))process.exit(0)},100);
 setInterval(()=>process.stdout.write('\\x1b]0;'+title+'\\x07'),1000);`,
@@ -97,6 +97,8 @@ const which = (name) => {
 const HOSTS = {
   conhost: () => ['conhost.exe', ['cmd.exe', '/d', '/c']],
   terminal: () => (which('wt.exe') ? ['wt.exe', ['-w', 'new', '--', 'cmd.exe', '/d', '/c']] : null),
+  // A tab in the Windows Terminal window that was used last.
+  tab: () => ['wt.exe', ['-w', '0', 'nt', '--', 'cmd.exe', '/d', '/c']],
 };
 const opened = [];
 let counter = 0;
@@ -129,9 +131,12 @@ async function openAgent(host, agent = 'Claude', script = agentScript) {
   );
   await until(`${host} agent started`, () => fs.existsSync(log));
   const window = await until(`${host} window titled`, async () =>
-    (await helper.list()).find((w) => !pidBefore.has(w.address) && (w.title || '').includes(title)),
+    (await helper.list()).find(
+      (w) => (host === 'tab' || !pidBefore.has(w.address)) && (w.title || '').includes(title),
+    ),
   );
-  const entry = { title, log, window, read: () => fs.readFileSync(log, 'utf8') };
+  const pid = Number(fs.readFileSync(`${log}.pid`, 'utf8'));
+  const entry = { title, log, pid, window, read: () => fs.readFileSync(log, 'utf8') };
   opened.push(entry);
   return entry;
 }
@@ -153,10 +158,10 @@ async function freePort() {
   await new Promise((resolve) => server.close(resolve));
   return port;
 }
-async function api(method, route, body) {
+async function api(method, route, body, headers = {}) {
   const response = await fetch(base + route, {
     method,
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json();
@@ -256,7 +261,7 @@ const EXPECTED = (variety = 'Honeycrisp') => `# 🍎 You get a ${variety}!\r`;
 const tests = [];
 const test = (name, run) => tests.push([name, run]);
 
-for (const host of Object.keys(HOSTS))
+for (const host of ['conhost', 'terminal'])
   test(`${host}: a real click types one exact Unicode message and submits it`, async () => {
     if (!HOSTS[host]()) return 'skipped: Windows Terminal is not installed';
     const agent = await openAgent(host);
@@ -401,6 +406,53 @@ test('closing the terminal before the click never types elsewhere', async () => 
   assert.notEqual((await record(request)).delivery_status, 'sent');
   if ((await record(request)).state === 'pending')
     await api('POST', `/petitions/${request.id}/cancel`, {});
+  closeAgent(bystander);
+});
+
+// An agent's request, sent the way its MCP server sends it.
+const ask = (agent) =>
+  api(
+    'POST',
+    '/petitions',
+    { request_id: crypto.randomUUID(), task: 'Done', agent: 'Claude', source: 'mcp' },
+    { 'X-OpenApple-Origin': String(agent.pid) },
+  );
+async function opens(agent, bystander) {
+  const request = await ask(agent);
+  await held(request);
+  const shown = (await helper.list()).find((w) => w.address === agent.window.address);
+  assert.ok(shown.title.includes(agent.title), `showing ${shown.title}`);
+  await pause(300);
+  input('key', '{ESC}');
+  await idle();
+  await until(
+    'the asking chat is in front',
+    async () => (await helper.active())?.address === agent.window.address,
+  );
+  assert.equal(agent.read() + bystander.read(), '');
+}
+
+test('an agent asking for an apple brings its own window to the front', async () => {
+  const agent = await openAgent('conhost', '✳ Fix the parser', packaged);
+  const bystander = await openAgent('conhost', 'Notes');
+  input('minimize', agent.window.address);
+  await helper.focus(bystander.window);
+  await opens(agent, bystander);
+  closeAgent(agent);
+  closeAgent(bystander);
+});
+
+test('terminal: an agent asking for an apple brings its own tab to the front', async () => {
+  if (!HOSTS.terminal()) return 'skipped: Windows Terminal is not installed';
+  const agent = await openAgent('terminal', '✳ Fix the parser', packaged);
+  const tab = await openAgent('tab', 'Shell');
+  assert.equal(tab.window.address, agent.window.address);
+  const bystander = await openAgent('conhost', 'Notes');
+  await helper.focus(bystander.window);
+  await opens(agent, bystander);
+  assert.equal(tab.read(), '');
+  closeAgent(tab);
+  closeAgent(agent);
   closeAgent(bystander);
 });
 

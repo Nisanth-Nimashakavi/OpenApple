@@ -226,6 +226,221 @@ for (const old of [false, true])
     assert.deepEqual(calls.at(-1).args, ['key', '--clearmodifiers', 'Return']);
   });
 
+// Kitty with three tabs behind a window of notes. Tab titles follow what is written to each tty.
+function fakeTabs({ tabs = ['zsh', 'Launch video', 'AGY'], ps } = {}) {
+  const state = { shown: 0, active: '0x2', pressed: 0, written: [], commands: [] };
+  const saved = [...tabs];
+  const windows = () => [
+    {
+      address: '0x1',
+      pid: 70,
+      class: 'kitty',
+      title: tabs[state.shown],
+      mapped: true,
+      focusHistoryID: 1,
+    },
+    { address: '0x2', pid: 90, class: 'notes', title: 'Notes', mapped: true, focusHistoryID: 0 },
+  ];
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { HYPRLAND_INSTANCE_SIGNATURE: 'test' },
+    writeTty: (tty, text) => {
+      state.written.push([tty, text]);
+      const tab = Number(tty.split('/')[1]);
+      if (text === '\x1b[23;2t') tabs[tab] = saved[tab];
+      else if (text.startsWith('\x1b]2;')) tabs[tab] = text.slice(4, -1);
+    },
+    run: async (command, args) => {
+      state.commands.push(command);
+      if (command === 'ps')
+        return {
+          stdout:
+            ps ??
+            [
+              '70 1 kitty tty1 Sl kitty',
+              '80 70 zsh pts/0 Ss+ zsh',
+              '81 70 claude pts/1 Sl+ claude',
+              '82 81 python pts/1 Sl+ python -m openapple.server',
+              '83 70 agy pts/2 Sl+ agy',
+            ].join('\n'),
+        };
+      if (command === 'wtype') {
+        assert.deepEqual(args, '-M ctrl -M shift -k Right -m ctrl -m shift'.split(' '));
+        assert.equal(state.active, '0x1');
+        state.pressed++;
+        state.shown = (state.shown + 1) % tabs.length;
+      }
+      if (args[0] === 'dispatch') state.active = args.at(-1).split(':')[1];
+      if (args[1] === 'clients') return { stdout: JSON.stringify(windows()) };
+      if (args[1] === 'activewindow')
+        return { stdout: JSON.stringify(windows().find((w) => w.address === state.active)) };
+      return { stdout: 'ok' };
+    },
+  });
+  return { delivery, state, tabs };
+}
+
+test('an asking agent in a hidden tab is brought to the front and keeps its title', async () => {
+  const { delivery, state, tabs } = fakeTabs();
+  assert.equal(await delivery.openChat(82), true);
+  assert.deepEqual([state.active, state.shown, state.pressed], ['0x1', 1, 1]);
+  assert.deepEqual(tabs, ['zsh', 'Launch video', 'AGY']);
+  assert.ok(state.written.every(([tty]) => tty === 'pts/1'));
+  // Now it is showing already, so no key is needed.
+  state.active = '0x2';
+  assert.equal(await delivery.openChat(82), true);
+  assert.deepEqual([state.active, state.pressed], ['0x1', 1]);
+});
+
+test('the visible tab decides whose name is on a hand-fed apple, not the busiest agent', async () => {
+  const { delivery, state, tabs } = fakeTabs();
+  delivery.statTty = (tty) => (tty === 'pts/2' ? 9 : 1); // AGY was busy last.
+  state.active = '0x1';
+  state.shown = 1;
+  const target = await delivery.automatic();
+  assert.deepEqual([target.agent, target.title], ['Claude', 'Launch video']);
+  assert.deepEqual(target.candidates, ['Claude', 'AGY']);
+  assert.deepEqual([tabs, state.pressed], [['zsh', 'Launch video', 'AGY'], 0]);
+  // An apple for one agent is not typed into another one's tab.
+  assert.equal(await delivery.automatic('AGY'), null);
+});
+
+test('an asking agent in a window of its own needs no search', async () => {
+  const { delivery, state } = fakeTabs({
+    tabs: ['Launch video'],
+    ps: '70 1 kitty ? Sl kitty\n81 70 claude pts/0 Sl+ claude\n82 81 python ? Sl python',
+  });
+  assert.equal(await delivery.openChat(82), true);
+  assert.deepEqual([state.active, state.pressed, state.written.length], ['0x1', 0, 0]);
+});
+
+test('an asking agent without a window, such as one in tmux, changes nothing', async () => {
+  const { delivery, state } = fakeTabs({
+    ps: '60 1 tmux: server ? Ss tmux\n81 60 claude pts/9 Sl+ claude\n82 81 python pts/9 Sl+ python',
+  });
+  assert.equal(await delivery.openChat(82), false);
+  assert.equal(await delivery.openChat(12345), false);
+  assert.deepEqual([state.active, state.pressed, state.written.length], ['0x2', 0, 0]);
+});
+
+test('Konsole is asked which agent is showing', async () => {
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { DISPLAY: ':0' },
+    readEnvironment: (pid) =>
+      `KONSOLE_DBUS_SERVICE=:1.7\0KONSOLE_DBUS_SESSION=/Sessions/${pid - 80}\0KONSOLE_DBUS_WINDOW=/Windows/1\0`,
+    run: async (command, args) => {
+      const replies = {
+        getactivewindow: '41',
+        search: '41',
+        getwindowname: 'demo : node — Konsole',
+        getwindowclassname: 'konsole',
+        getwindowpid: '70',
+      };
+      if (command === 'ps')
+        return {
+          stdout:
+            '70 1 konsole ? Sl konsole\n81 70 claude pts/1 Sl+ claude\n82 70 codex pts/2 Sl+ codex',
+        };
+      if (command === 'dbus-send' && args.at(-1).endsWith('currentSession'))
+        return { stdout: 'method return\n   int32 1\n' };
+      return { stdout: replies[args[0]] ?? '' };
+    },
+  });
+  delivery.statTty = (tty) => (tty === 'pts/2' ? 9 : 1); // Codex was busy last.
+  assert.equal((await delivery.automatic()).agent, 'Claude');
+  assert.equal(await delivery.automatic('Codex'), null);
+});
+
+test('Konsole is asked for the tab of the asking agent', async () => {
+  const calls = [];
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { DISPLAY: ':1' },
+    readEnvironment: (pid) =>
+      pid === 81
+        ? 'A=1\0KONSOLE_DBUS_SERVICE=:1.7\0KONSOLE_DBUS_SESSION=/Sessions/3\0KONSOLE_DBUS_WINDOW=/Windows/1\0'
+        : '',
+    run: async (command, args) => {
+      calls.push([command, ...args]);
+      const answers = {
+        getactivewindow: '5',
+        getwindowpid: '70',
+        getwindowname: 'demo : claude — Konsole',
+        getwindowclassname: 'konsole',
+        '-root': '_NET_CLIENT_LIST(WINDOW): window id # 0x5',
+        '-eo':
+          '70 1 konsole ? Sl konsole\n81 70 claude pts/1 Sl+ claude\n84 70 bash pts/2 Ss+ bash',
+      };
+      return { stdout: answers[args[0]] ?? '' };
+    },
+  });
+  assert.equal(await delivery.openChat(81), true);
+  const [sent] = calls.filter(([command]) => command === 'dbus-send');
+  assert.deepEqual(sent.slice(-4), [
+    '--dest=:1.7',
+    '/Windows/1',
+    'org.kde.konsole.Window.setCurrentSession',
+    'int32:3',
+  ]);
+});
+
+// One terminal process with a window of notes in front and the chat in a hidden tab of the other.
+function twoWindows(app, gnome) {
+  const sent = [];
+  let title = 'other chat';
+  let mark = '';
+  let active = '8';
+  const delivery = new ChatDelivery({
+    platform: 'linux',
+    environment: { DISPLAY: ':99' },
+    writeTty: (_tty, text) => {
+      if (text.startsWith('\x1b]2;')) mark = text.slice(4, -1);
+      if (title.startsWith('OpenApple') && text === '\x1b[23;2t') title = 'Launch video';
+    },
+    run: async (command, args) => {
+      const id = ['7', '8'].find((item) => args.includes(item));
+      if (command === 'gdbus') {
+        const several = args.includes('/org/gnome/Terminal/window/7');
+        if (args.some((arg) => arg.endsWith('.Describe')))
+          return { stdout: `((${several}, '', []),)` };
+        assert.ok(several, 'switched tabs in the wrong window');
+        sent.push('switch');
+        title = mark;
+      }
+      if (args[0] === 'key') sent.push(args.at(-1));
+      if (args[0] === 'windowactivate') active = args.at(-1);
+      const answers = {
+        getactivewindow: () => active,
+        getwindowpid: () => '70',
+        getwindowname: () => (id === '7' ? title : 'Notes'),
+        getwindowclassname: () => app,
+        '-root': () => '_NET_CLIENT_LIST_STACKING(WINDOW): window id # 0x7, 0x8',
+        '-id': () =>
+          gnome
+            ? `_GTK_WINDOW_OBJECT_PATH(UTF8_STRING) = "/org/gnome/Terminal/window/${id}"\n_GTK_UNIQUE_BUS_NAME(UTF8_STRING) = ":1.11"`
+            : '',
+        '-eo': () =>
+          '70 1 term ? Sl term\n71 70 claude pts/1 Sl+ claude\n72 70 codex pts/2 Sl+ codex\n73 70 vim pts/3 Sl+ vim',
+      };
+      return { stdout: answers[args[0]]?.() ?? '' };
+    },
+  });
+  return { delivery, sent, active: () => active, title: () => title };
+}
+
+test('GNOME Terminal is asked to switch tabs, and only in a window that has several', async () => {
+  const { delivery, sent, active, title } = twoWindows('gnome-terminal', true);
+  assert.equal(await delivery.openChat(71), true);
+  assert.deepEqual([active(), title(), sent], ['7', 'Launch video', ['switch']]);
+});
+
+test('no key is pressed when a terminal does not say which window has the hidden tab', async () => {
+  const { delivery, sent, active } = twoWindows('xfce4-terminal', false);
+  assert.equal(await delivery.openChat(71), false);
+  assert.deepEqual([active(), sent], ['8', []]);
+});
+
 test('X11 finds the agent when no window is focused', async () => {
   const { delivery } = fakeX11([{ id: '7', pid: 70, class: 'kitty', title: '✳ Claude Code' }], {
     unfocused: true,

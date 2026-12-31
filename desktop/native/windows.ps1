@@ -40,6 +40,12 @@ public static class AppleWindows {
     try { BringWindowToTop(h); SetForegroundWindow(h); }
     finally { if (attached) AttachThreadInput(mine, theirs, false); }
   }
+  // Consoles do not share that queue. An empty mouse event makes this process the last one with
+  // input, which Windows also accepts.
+  public static void ClaimForeground(IntPtr h) {
+    SendInput(1, new INPUT[1], Marshal.SizeOf(typeof(INPUT)));
+    SetForegroundWindow(h);
+  }
   [StructLayout(LayoutKind.Sequential)] public struct KEY { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
   [StructLayout(LayoutKind.Sequential)] public struct MOUSE { public int x,y; public uint data,flags,time; public UIntPtr extra; }
   [StructLayout(LayoutKind.Explicit)] public struct UNION { [FieldOffset(0)] public KEY key; [FieldOffset(0)] public MOUSE mouse; }
@@ -148,9 +154,53 @@ function Set-Focus([IntPtr]$Handle) {
   # Activation is asynchronous; report success only once Windows agrees.
   for ($attempt = 0; $attempt -lt 40; $attempt++) {
     if ([AppleWindows]::GetForegroundWindow() -eq $Handle) { return }
+    if ($attempt -eq 5) { [AppleWindows]::ClaimForeground($Handle) }
     Start-Sleep -Milliseconds 15
   }
   throw 'Windows could not focus the selected terminal'
+}
+function Get-WindowRecords {
+  $records = New-Object 'System.Collections.Generic.List[object]'
+  $callback = [AppleWindows+Callback]{ param($handle, $unused)
+    if ([AppleWindows]::IsWindowVisible($handle)) { $record = Get-WindowRecord $handle; if ($record) { $records.Add($record) } }
+    return $true
+  }
+  [void][AppleWindows]::EnumWindows($callback, [IntPtr]::Zero)
+  return $records.ToArray()
+}
+# Brings the window and tab that a process runs in to the front; false when that is unclear.
+function Open-Chat([uint32]$ProcessId) {
+  Read-Processes
+  $byId = @{}
+  foreach ($item in $script:processes.Values | ForEach-Object { $_ }) { $byId[[uint32]$item.ProcessId] = $item }
+  $line = New-Object Collections.ArrayList
+  $seen = New-Object 'Collections.Generic.HashSet[uint32]'
+  for ($item = $byId[$ProcessId]; $item -and $seen.Add([uint32]$item.ProcessId); $item = $byId[[uint32]$item.ParentProcessId]) { [void]$line.Add($item) }
+  $windows = @(Get-WindowRecords)
+  $terminals = @($windows | Where-Object { $_.class -eq 'windowsterminal' })
+  # Explorer starts most programs, but its windows are folders and the taskbar.
+  foreach ($item in $line) {
+    if ($item.Name -match '^(explorer|WindowsTerminal)\.exe$') { break }
+    $window = $windows | Where-Object { $_.pid -eq $item.ProcessId -and $_.title } | Select-Object -First 1
+    if ($window) { Set-Focus ([IntPtr][long]$window.address); return $true }
+  }
+  # All Windows Terminal tabs share one process, so look for the tab with the agent's title.
+  $agent = $line | Where-Object { Get-AgentName $_ } | Select-Object -First 1
+  if (!$agent -or !$terminals) { return $false }
+  $title = Get-StableTitle ([AppleWindows]::ConsoleTitle([uint32]$agent.ProcessId))
+  if (!$title) { return $false }
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $isTab = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::TabItem)
+  $found = @(foreach ($window in $terminals) {
+    $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$window.address)
+    foreach ($tab in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $isTab)) {
+      if ((Get-StableTitle $tab.Current.Name) -eq $title) { @{ window = $window; tab = $tab } }
+    }
+  })
+  if ($found.Count -ne 1) { return $false }
+  $found[0].tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  Set-Focus ([IntPtr][long]$found[0].window.address)
+  return $true
 }
 function Invoke-Delivery([string]$Action, [string]$Value) {
   $script:processes = $null
@@ -158,14 +208,9 @@ function Invoke-Delivery([string]$Action, [string]$Value) {
   switch ($Action) {
     'active' { Get-WindowRecord ([AppleWindows]::GetForegroundWindow()) | ConvertTo-Json -Compress }
     'list' {
-      $records = New-Object 'System.Collections.Generic.List[object]'
-      $callback = [AppleWindows+Callback]{ param($handle, $unused)
-        if ([AppleWindows]::IsWindowVisible($handle)) { $record = Get-WindowRecord $handle; if ($record) { $records.Add($record) } }
-        return $true
-      }
-      [void][AppleWindows]::EnumWindows($callback, [IntPtr]::Zero)
-      ConvertTo-Json -InputObject @($records.ToArray()) -Compress
+      ConvertTo-Json -InputObject @(Get-WindowRecords) -Compress
     }
+    'open' { Open-Chat ([uint32]($Value | ConvertFrom-Json).pid) }
     'focus' {
       Set-Focus ([IntPtr][long]($Value | ConvertFrom-Json).address)
     }
