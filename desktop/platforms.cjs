@@ -162,6 +162,32 @@ function nativeAdapter(platform, environment, command, session = null) {
         }
       },
       enter: () => xdo('key', '--clearmodifiers', 'Return'),
+      press: (keys) => xdo('key', '--clearmodifiers', keys.join('+')),
+      // GNOME Terminal can be asked directly, and says whether a window has more than one tab.
+      tabs: async ({ address }) => {
+        const properties = await command('xprop', ['-id', address]);
+        const bus = properties.match(/^_GTK_UNIQUE_BUS_NAME.*"(:[\d.]+)"/m)?.[1];
+        const place = properties.match(/^_GTK_WINDOW_OBJECT_PATH.*"([\w/]+)"/m)?.[1];
+        if (!bus || !place) return null;
+        const call = (method, ...args) =>
+          command('gdbus', [
+            'call',
+            '--session',
+            '--dest',
+            bus,
+            '--object-path',
+            place,
+            '--method',
+            `org.gtk.Actions.${method}`,
+            'tab-switch-right',
+            ...args,
+          ]);
+        if (!/^\(+true/.test(await call('Describe').catch(() => ''))) return null;
+        return async () => {
+          await call('Activate', '[]', '{}');
+          return true;
+        };
+      },
     };
   }
   if (!['darwin', 'win32'].includes(platform)) return null;
@@ -181,6 +207,10 @@ function nativeAdapter(platform, environment, command, session = null) {
   };
   return {
     warm: async () => session?.request('active', ''),
+    // Windows ties neither windows nor tabs to processes, so its helper does the whole search.
+    ...(platform === 'win32' && {
+      open: async (pid) => (await invoke('open', JSON.stringify({ pid }))) === 'True',
+    }),
     active: async () => JSON.parse(await invoke('active')),
     list: async () => JSON.parse(await invoke('list')),
     focus: (target) => invoke('focus', JSON.stringify(target)),

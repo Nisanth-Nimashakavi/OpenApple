@@ -26,6 +26,7 @@ let feeder;
 let varieties = [];
 let choice = ''; // The apple pinned in the tray menu; empty matches the work.
 const manualTargets = new Map();
+const origins = new Map(); // The process behind each agent's request.
 
 let window, tray, backend, server, reviews, expiryTimer;
 let stopping = false;
@@ -48,6 +49,15 @@ function makeFocusable() {
   window.setFocusable(true);
   // On Windows that call also puts the overlay back in the taskbar.
   window.setSkipTaskbar(true);
+}
+
+// Windows leaves the keyboard with the hidden overlay, so hand it back to the window behind it.
+let behind = null;
+function conceal() {
+  const previous = window.isFocused() && behind;
+  behind = null;
+  window.hide();
+  if (previous) chatDelivery.adapter.focus(previous).catch((error) => console.error(error.message));
 }
 
 // Other Wayland compositors do not say where the pointer is, and Electron reports 0,0 instead.
@@ -88,10 +98,16 @@ async function showRequest(request, count) {
       reviews.current = request;
     }
   }
+  // Once per request, so an apple that comes back after an error does not move the user again.
+  const origin = origins.get(request.id);
+  origins.delete(request.id);
+  if (origin) await chatDelivery.openChat(origin).catch((error) => console.error(error.message));
   await chatDelivery
     .styleOverlay('OpenApple feeder')
     .catch((error) => console.error(error.message));
   const cursor = await pointer();
+  if (process.platform === 'win32' && !window.isVisible())
+    behind = await chatDelivery.active().catch(() => null);
   reveal(cursor);
   await chatDelivery
     .positionOverlay(process.pid, 'OpenApple feeder', window.getBounds())
@@ -258,7 +274,7 @@ async function init() {
   window.on('close', (event) => {
     if (!stopping) {
       event.preventDefault();
-      window.hide();
+      conceal();
       if (reviews.current)
         reviews
           .decide(reviews.current.id, 'cancelled', '')
@@ -271,7 +287,7 @@ async function init() {
   chatDelivery.adapter?.warm?.().catch((error) => console.error(error.message));
   reviews = new Reviews(backend, showRequest, () => {
     window.webContents.send('dismiss');
-    window.hide();
+    conceal();
   });
   feeder = new FeedCoordinator({
     backend,
@@ -283,7 +299,8 @@ async function init() {
       // Linux hands focus over under the overlay. Windows refuses to, so step aside there and on
       // macOS, where that is untested.
       if (!typing || process.platform === 'linux') return;
-      window.hide();
+      behind = null; // The chat gets the keyboard next.
+      conceal();
     },
     showRequest,
     onCommitted: () => {
@@ -296,7 +313,7 @@ async function init() {
     setTimeout(() => {
       if (stopping) return;
       window.webContents.send('dismiss');
-      window.hide();
+      conceal();
       window.setIgnoreMouseEvents(false);
       makeFocusable();
       reviews.advance().catch(report);
@@ -356,12 +373,18 @@ async function init() {
     return result;
   });
   ipcMain.on('hide-overlay', (event) => {
-    if (trusted(event) && !reviews.current) window.hide();
+    if (trusted(event) && !reviews.current) conceal();
   });
   ipcMain.on('renderer-error', (event, message) => {
     if (trusted(event)) report(new Error(String(message).slice(0, 1000)));
   });
-  server = await startBridge({ backend, token, port, changed: () => reviews.refresh() });
+  server = await startBridge({
+    backend,
+    token,
+    port,
+    requested: (id, pid) => origins.set(id, pid),
+    changed: () => reviews.refresh(),
+  });
   const icon = nativeImage.createFromPath(
     path.join(root, 'icon', process.platform === 'win32' ? 'icon.ico' : 'Template.png'),
   );

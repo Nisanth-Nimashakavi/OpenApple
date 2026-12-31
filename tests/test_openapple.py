@@ -513,6 +513,7 @@ def test_long_unicode_tasks_are_not_inflated_by_json_escapes(tmp_path, monkeypat
     class Opener:
         def open(self, request, timeout):
             sent["body"] = request.data
+            sent["origin"] = request.get_header("X-openapple-origin")
             raise OSError("stop here")
 
     monkeypatch.setattr(gui.urllib.request, "build_opener", lambda *_: Opener())
@@ -520,3 +521,4 @@ def test_long_unicode_tasks_are_not_inflated_by_json_escapes(tmp_path, monkeypat
         gui.bridge_request("POST", "/petitions", {"task": "漢" * 4000})
     assert len(sent["body"]) < 16384
     assert json.loads(sent["body"])["task"] == "漢" * 4000
+    assert sent["origin"] == str(os.getpid())

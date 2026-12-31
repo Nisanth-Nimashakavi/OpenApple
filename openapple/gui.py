@@ -38,7 +38,12 @@ def bridge_request(method: str, route: str, payload: dict[str, Any] | None = Non
             f"http://127.0.0.1:{_port()}{route}",
             data=data,
             method=method,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                # Lets the desktop bring the chat this process belongs to to the front.
+                "X-OpenApple-Origin": str(os.getpid()),
+            },
         )
         # Ignore proxy variables for this private loopback protocol.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
