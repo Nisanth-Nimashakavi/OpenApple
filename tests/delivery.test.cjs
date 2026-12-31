@@ -280,6 +280,8 @@ function fakeTabs({ tabs = ['zsh', 'Launch video', 'AGY'], ps, app = 'kitty' } =
       return { stdout: 'ok' };
     },
   });
+  // Not the real terminals of the computer that runs this.
+  delivery.statTty = (tty) => (tty === 'pts/1' ? 2 : 1);
   return { delivery, state, tabs };
 }
 
