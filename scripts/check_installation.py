@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory(prefix="openapple-install-") as temporary:
         "OPENAPPLE_PYTHON": sys.executable,
         "OPENAPPLE_CODEX_CONFIG": str(work / "configs" / "codex.toml"),
         "OPENAPPLE_CLAUDE_CONFIG": str(work / "configs" / "claude.json"),
+        "OPENAPPLE_GEMINI_CONFIG": str(work / "configs" / "gemini.json"),
         "OPENAPPLE_AGY_CONFIG": str(work / "configs" / "agy.json"),
         "PIP_CACHE_DIR": str(work / "pip-cache"),
         "OPENAPPLE_HEADLESS": "1",

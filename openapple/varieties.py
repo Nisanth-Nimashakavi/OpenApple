@@ -1,5 +1,6 @@
 """Apple varieties database with flavor profiles, crispness ratings, and high-impact buffs."""
 
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -15,6 +16,7 @@ class AppleVariety:
     emoji: str
     buff_name: str
     buff_effect: str
+    tag: str = ""  # A few words for the tray menu
 
 
 VARIETIES_MAP: Dict[str, AppleVariety] = {
@@ -28,6 +30,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Sugar Rush 🔥",
         buff_effect="+25% Execution Momentum & Crisp Solution Clarity",
+        tag="general",
     ),
     "cosmic_crisp": AppleVariety(
         name="Cosmic Crisp",
@@ -39,6 +42,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Cosmic Endurance 🛡️",
         buff_effect="Immunity to context exhaustion; unwavering deep-system focus",
+        tag="ci-cd",
     ),
     "granny_smith": AppleVariety(
         name="Granny Smith",
@@ -50,6 +54,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍏",
         buff_name="Acid Cleanse ⚡",
         buff_effect="Zero-tolerance bug extermination & ruthless fluff reduction",
+        tag="cleanup",
     ),
     "fuji": AppleVariety(
         name="Fuji",
@@ -61,6 +66,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Honeyed Harmony 🍯",
         buff_effect="Resilient API contract synthesis & graceful fault handling",
+        tag="features",
     ),
     "golden_delicious": AppleVariety(
         name="Golden Delicious",
@@ -72,6 +78,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍏",
         buff_name="Mellow Wisdom 📜",
         buff_effect="Crystal-clear pedagogical explanations & sublime documentation",
+        tag="docs",
     ),
     "pink_lady": AppleVariety(
         name="Pink Lady",
@@ -83,6 +90,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Prismatic Sparkle 🌸",
         buff_effect="Pixel-perfect design harmony & tactile UX polish",
+        tag="ui",
     ),
     "gala": AppleVariety(
         name="Gala",
@@ -94,6 +102,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Swift Spring 🍃",
         buff_effect="Rapid turn-around velocity & effortless unit test coverage",
+        tag="tests",
     ),
     "mcintosh": AppleVariety(
         name="McIntosh",
@@ -105,6 +114,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Ancient Memory 🏛️",
         buff_effect="Deep backward-compatibility reverence & legacy code empathy",
+        tag="legacy",
     ),
     "envy": AppleVariety(
         name="Envy",
@@ -116,6 +126,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="🍎",
         buff_name="Crown of Olympus 👑",
         buff_effect="Monumental breakthrough instinct & flawless release execution",
+        tag="releases",
     ),
     "golden_apple": AppleVariety(
         name="Golden Apple",
@@ -127,6 +138,7 @@ VARIETIES_MAP: Dict[str, AppleVariety] = {
         emoji="✨🍏",
         buff_name="Ascended Apotheosis ✨",
         buff_effect="Transcendent human-AI symbiosis & legendary engineering flow",
+        tag="legendary",
     ),
 }
 
@@ -163,3 +175,39 @@ def get_variety(variety_name: Optional[str]) -> AppleVariety:
 def list_varieties() -> List[AppleVariety]:
     """Return all known apple varieties."""
     return list(VARIETIES_MAP.values())
+
+
+# Words that point at a kind of work. A specific word outweighs any number of everyday verbs
+# below, so "Fix the README" is documentation and "Fix the parser" is debugging.
+_SPECIFIC = {
+    "cosmic_crisp": "debug(ging)?|refactor(ing)?|architecture|ci|pipelines?|flaky|crash(es|ing)?|perf|performance"
+    "|race|deadlock|memory|profil(e|ing)|investigat(e|ing)",
+    "granny_smith": "lint(ing|er)?|typing|types?|type.?checks?|mypy|ruff|eslint|prettier|dead.?code|clean.?ups?"
+    "|unused|simplif(y|ying)|format(ting)?",
+    "fuji": "features?|apis?|endpoints?|backend|servers?|full.?stack|integrations?|error.?handling|database"
+    "|auth|webhooks?",
+    "golden_delicious": "docs?|documentation|documenting|readme|changelog|guides?|tutorials?|diagrams?|explain(ing)?"
+    "|comments?|write.?up|report",
+    "pink_lady": "ui|ux|css|styl(e|es|ing)|design(s|ing)?|frontend|animations?|layouts?|themes?|colou?rs?"
+    "|dropdowns?|buttons?|menus?|overlay|icons?|videos?|landing|visual|slides?",
+    "gala": "scripts?|unit.?tests?|tests?|testing|coverage|renam(e|ing)|typos?",
+    "mcintosh": "legacy|migrat(e|es|ing|ions?)|backwards?|compat(ibility)?|deprecat(ed|ions?)|upgrad(e|es|ing)"
+    "|port(ing)?",
+    "envy": "releas(e|es|ing)|launch(es|ing)?|publish(ing)?|ship(ping)?|deploy(s|ing|ment)?|hotfix|outage|production",
+}
+_EVERYDAY = {
+    "cosmic_crisp": "fix(es|ing|ed)?|bugs?|errors?|broken|fail(s|ing|ures?|ed)?|issues?",
+    "fuji": "add(s|ing|ed)?|build(s|ing)?|implement(s|ing|ed)?|creat(e|es|ing|ed)|support",
+}
+
+
+def suggest_variety(work: str) -> str:
+    """Pick the cultivar that best suits a short description of the work, else Honeycrisp."""
+    scores: Dict[str, int] = {}
+    for words, weight in ((_SPECIFIC, 100), (_EVERYDAY, 1)):
+        for key, pattern in words.items():
+            hits = {m.group().lower() for m in re.finditer(rf"\b(?:{pattern})\b", work, re.IGNORECASE)}
+            if hits:
+                scores[key] = scores.get(key, 0) + weight * len(hits)
+    best = max(scores, key=lambda key: scores[key], default="honeycrisp")
+    return VARIETIES_MAP[best].name

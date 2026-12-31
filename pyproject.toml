@@ -19,6 +19,7 @@ keywords = [
     "claude",
     "antigravity",
     "codex",
+    "gemini",
     "reinforcement-learning",
     "ai-agent",
     "openwhip"
@@ -35,6 +36,11 @@ dependencies = [
     "anyio>=4.6,<5",
     "tomlkit>=0.13,<1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Nisanth-Nimashakavi/OpenApple"
+Issues = "https://github.com/Nisanth-Nimashakavi/OpenApple/issues"
+Changelog = "https://github.com/Nisanth-Nimashakavi/OpenApple/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [

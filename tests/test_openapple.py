@@ -19,6 +19,7 @@ from openapple.engine import LedgerError, OpenAppleEngine
 from openapple.gui import DesktopUnavailable, launch_gui
 from openapple.installer import install_agents, run_doctor, update_config
 from openapple.server import petition_for_apple
+from openapple.varieties import list_varieties, suggest_variety
 
 
 def _award(path, request_id):
@@ -207,6 +208,16 @@ def test_dry_run_and_selected_target(tmp_path, capsys):
     assert (tmp_path / "CODEX.toml").is_file()
     assert not (tmp_path / "CLAUDE.json").exists()
     assert not (tmp_path / "AGY.json").exists()
+    assert not (tmp_path / "GEMINI.json").exists()
+
+
+def test_gemini_setup_keeps_existing_settings(tmp_path):
+    path = tmp_path / "GEMINI.json"
+    path.write_text('{"security":{"auth":{"selectedType":"oauth-personal"}}}')
+    assert install_agents("gemini")
+    data = json.loads(path.read_text())
+    assert data["security"]["auth"]["selectedType"] == "oauth-personal"
+    assert data["mcpServers"]["openapple"]["args"] == ["-m", "openapple.server"]
 
 
 def test_atomic_failure_keeps_original(tmp_path):
@@ -391,6 +402,18 @@ def test_manual_feed_records_named_recipient_and_delivery_once(tmp_path):
     assert engine.state["total_apples"] == 1
 
 
+def test_operator_can_switch_a_generic_feed_between_agents(tmp_path):
+    engine = OpenAppleEngine(tmp_path / "db.sqlite3")
+    row = engine.create("Good work", source="client")
+    engine.assign(row["id"], "Claude", "Claude · terminal")
+    with pytest.raises(LedgerError, match="requested for Claude"):
+        engine.assign(row["id"], "Codex", "Codex · terminal")
+    assert engine.assign(row["id"], "Codex", "Codex · terminal", switching=True)["agent"] == "Codex"
+    chat = engine.create("Finished", source="mcp", agent="Claude")
+    with pytest.raises(LedgerError):
+        engine.assign(chat["id"], "Codex", "Codex · terminal", switching=True)
+
+
 def test_mcp_receipt_stays_bound_to_the_requesting_chat(tmp_path):
     engine = OpenAppleEngine(tmp_path / "db.sqlite3")
     row = engine.create("Finished feature", source="mcp", agent="Claude")
@@ -415,3 +438,85 @@ def test_approved_mcp_apple_asks_its_recipient_for_a_chat_reaction():
     assert "React to the apple in your next message in this conversation" in response
     assert "Fuji" in response and "Beautiful fix" in response
     assert "do not petition again" in response
+
+
+@pytest.mark.parametrize("encoding", ["cp1252:strict", "ascii:strict"])
+def test_backend_and_cli_use_utf8_despite_a_legacy_code_page(tmp_path, encoding):
+    env = {**os.environ, "OPENAPPLE_DATA_DIR": str(tmp_path), "PYTHONIOENCODING": encoding, "PYTHONUTF8": "0"}
+    task = "Fixed café — done 🍏"
+    receipt = str(uuid.uuid4())
+    messages = [
+        {"id": 1, "operation": "create", "arguments": {"task": task, "request_id": receipt}},
+        {"id": 2, "operation": "decide", "arguments": {"request_id": receipt, "outcome": "approved"}},
+    ]
+    backend = subprocess.run(
+        [sys.executable, "-m", "openapple.backend"],
+        input="".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages).encode(),
+        capture_output=True,
+        env=env,
+    )
+    assert json.loads(backend.stdout.splitlines()[0])["result"]["task"] == task, backend.stderr
+    status = subprocess.run([sys.executable, "-m", "openapple.cli", "status"], capture_output=True, env=env)
+    assert status.returncode == 0, status.stderr
+    assert json.loads(status.stdout.decode("utf-8"))["history"][0]["task"] == task
+
+
+def test_operator_can_give_a_different_apple_than_requested(tmp_path):
+    engine = OpenAppleEngine(tmp_path / "orchard.sqlite3")
+    row = engine.create("Tidy work", "Claude", "Fuji", source="client")
+    result = engine.decide(row["id"], "approved", variety="Envy")
+    assert result["variety"] == "Envy"
+    assert engine.create("Tidy work", "Claude", "Fuji", request_id=row["id"], source="client") == result
+    other = engine.create("More work", "Claude", "Fuji")
+    assert engine.decide(other["id"], "approved")["variety"] == "Fuji"
+    with pytest.raises(LedgerError):
+        engine.decide(engine.create("Next")["id"], "approved", variety=" ")
+
+
+@pytest.mark.parametrize(
+    ("work", "variety"),
+    [
+        ("✳ Fix the parser", "Cosmic Crisp"),
+        ("Fix README typo", "Golden Delicious"),
+        ("Add dropdown to overlay", "Pink Lady"),
+        ("Lint cleanup", "Granny Smith"),
+        ("Migrate ledger to SQLite", "McIntosh"),
+        ("Release 0.4.0", "Envy"),
+        ("Claude Code", "Honeycrisp"),
+        ("", "Honeycrisp"),
+    ],
+)
+def test_auto_matches_the_apple_to_the_work(work, variety):
+    assert suggest_variety(work) == variety
+
+
+def test_pinned_apple_survives_a_restart_and_can_return_to_auto(tmp_path):
+    path = tmp_path / "orchard.sqlite3"
+    assert OpenAppleEngine(path).choice() == ""
+    OpenAppleEngine(path).choose("Envy")
+    assert OpenAppleEngine(path).choice() == "Envy"
+    OpenAppleEngine(path).choose("")
+    assert OpenAppleEngine(path).choice() == ""
+
+
+def test_every_apple_has_a_short_menu_tag():
+    assert all(0 < len(v.tag) <= 20 and "&" not in v.tag for v in list_varieties())
+
+
+def test_long_unicode_tasks_are_not_inflated_by_json_escapes(tmp_path, monkeypatch):
+    from openapple import gui
+
+    monkeypatch.setenv("OPENAPPLE_DATA_DIR", str(tmp_path))
+    (tmp_path / "bridge.token").write_text("a" * 64, encoding="utf-8")
+    sent = {}
+
+    class Opener:
+        def open(self, request, timeout):
+            sent["body"] = request.data
+            raise OSError("stop here")
+
+    monkeypatch.setattr(gui.urllib.request, "build_opener", lambda *_: Opener())
+    with pytest.raises(gui.DesktopUnavailable):
+        gui.bridge_request("POST", "/petitions", {"task": "漢" * 4000})
+    assert len(sent["body"]) < 16384
+    assert json.loads(sent["body"])["task"] == "漢" * 4000

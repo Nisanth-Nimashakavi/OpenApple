@@ -6,6 +6,15 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openapple-electron-'));
 let base, token, app;
+let finished = false;
+let appLogs = () => '';
+// An unsettled await lets Node exit 0 once the app dies; that must never read as a pass.
+process.on('exit', (code) => {
+  if (!finished && code === 0) {
+    console.error('Desktop check ended before every assertion ran');
+    process.exitCode = 1;
+  }
+});
 async function freePort() {
   const server = net.createServer();
   await new Promise((resolve, reject) => {
@@ -49,20 +58,29 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   const fakeBin = path.join(directory, 'bin');
   fs.mkdirSync(fakeBin);
   const chat = {
-    address: '0xtest',
+    address: '0x7e57',
     pid: 123,
     class: 'kitty',
     title: 'Codex — Project terminal',
     mapped: true,
   };
+  const multiFlag = path.join(directory, 'multi-tab');
   fs.writeFileSync(
     path.join(fakeBin, 'hyprctl'),
-    '#!/usr/bin/env node\nconst chat=' +
+    '#!/usr/bin/env node\nconst fs=require("fs");const chat=' +
       JSON.stringify(chat) +
-      ";process.stdout.write(JSON.stringify(process.argv.includes('clients')?[chat]:chat));",
+      ';if(fs.existsSync(' +
+      JSON.stringify(multiFlag) +
+      '))chat.title="Workspace";process.stdout.write(JSON.stringify(process.argv.includes("clients")?[chat]:chat));',
     { mode: 0o755 },
   );
-  fs.writeFileSync(path.join(fakeBin, 'ps'), '#!/usr/bin/env node\n', { mode: 0o755 });
+  fs.writeFileSync(
+    path.join(fakeBin, 'ps'),
+    '#!/usr/bin/env node\nconst fs=require("fs");if(fs.existsSync(' +
+      JSON.stringify(multiFlag) +
+      '))process.stdout.write("123 1 kitty tty1 Sl+ kitty\\n124 123 zsh pts/1 Ss zsh\\n125 124 claude pts/1 Sl+ claude\\n126 123 zsh pts/2 Ss zsh\\n127 126 codex pts/2 Sl+ codex\\n");',
+    { mode: 0o755 },
+  );
   fs.writeFileSync(
     path.join(fakeBin, 'wtype'),
     "#!/usr/bin/env node\nrequire('fs').appendFileSync(process.env.OPENAPPLE_DELIVERY_LOG,JSON.stringify(process.argv.slice(2))+'\\n');",
@@ -73,7 +91,8 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     [
       path.resolve(__dirname, '..'),
       '--tray-only',
-      '--ozone-platform=headless',
+      // CI has no session bus, so the tray falls back to GTK, which needs a display: use Xvfb there.
+      `--ozone-platform=${process.env.OPENAPPLE_TEST_PLATFORM || 'headless'}`,
       '--no-sandbox',
       `--remote-debugging-port=${debugPort}`,
     ],
@@ -91,8 +110,15 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     },
   );
   let logs = '';
+  appLogs = () => logs;
   app.stderr.on('data', (chunk) => (logs = (logs + chunk).slice(-4000)));
   app.on('error', (error) => (logs += error.message));
+  const died = new Promise((_, reject) =>
+    app.once('exit', (code, signal) => {
+      if (!finished) reject(new Error(`Electron exited early (${signal || code})\n${logs}`));
+    }),
+  );
+  died.catch(() => {});
   await until(async () => {
     token = fs.readFileSync(path.join(directory, 'bridge.token'), 'utf8').trim();
     return (await api('GET', '/health')).protocol === 1;
@@ -124,7 +150,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
         params: { expression, returnByValue: true, awaitPromise: true },
       }),
     );
-    const m = await response;
+    const m = await Promise.race([response, died]);
     assert.ok(!m.result.exceptionDetails, JSON.stringify(m));
     return m.result.result.value;
   }
@@ -165,6 +191,11 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     variety: 'Golden Delicious',
   });
   await until(async () => (await evaluate('currentDetails.task')) === third.task);
+  // An apple that arrives while the operator is typing is not approved by the next Space or Enter.
+  for (const typed of ['h', 'i', ' ', 'Enter'])
+    await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'${typed}'}))`);
+  assert.equal(await evaluate('busy'), false);
+  assert.equal((await api('GET', `/petitions/${third.id}`)).state, 'pending');
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
   await until(async () => (await api('GET', `/petitions/${third.id}`)).state === 'cancelled');
   assert.equal((await api('GET', `/petitions/${third.id}`)).state, 'cancelled');
@@ -182,12 +213,9 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   await until(async () => (await evaluate('currentDetails.task')) === manual.task);
   assert.equal(await evaluate('currentAgent'), 'CODEX');
-  assert.equal(
-    await evaluate(
-      "document.querySelector('main, section, button, select, textarea, details') === null",
-    ),
-    true,
-  );
+  // The variety is chosen in the tray menu, so the feeder itself has no controls.
+  assert.equal(await evaluate("document.querySelector('button, select, ul') === null"), true);
+  assert.equal(await evaluate('varieties.length'), 10);
   assert.match(await evaluate('currentDetails.recipient'), /Project terminal/);
   if (process.env.OPENAPPLE_SCREENSHOT) {
     const metricsId = ++id;
@@ -213,12 +241,41 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     const capture = await response;
     fs.writeFileSync(process.env.OPENAPPLE_SCREENSHOT, Buffer.from(capture.result.data, 'base64'));
   }
-  await evaluate('feed()');
+  const key = (name) =>
+    evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'${name}'}))`);
+  await key('ArrowUp');
+  await key('ArrowUp');
+  assert.equal(await evaluate('variety'), 'Envy');
+  await evaluate(
+    "document.getElementById('c').dispatchEvent(new MouseEvent('mousedown',{button:0,bubbles:true}))",
+  );
   await until(async () => (await api('GET', `/petitions/${manual.id}`)).delivery_status === 'sent');
+  assert.equal((await api('GET', `/petitions/${manual.id}`)).variety, 'Envy');
   const typed = fs.readFileSync(path.join(directory, 'typed.jsonl'), 'utf8');
-  assert.match(typed, /short, playful reaction/);
-  assert.match(typed, /Honeycrisp, Codex/);
+  assert.match(typed, /You get an Envy!/);
   assert.equal((await api('GET', '/snapshot')).total_apples, 2);
+  await until(async () => await evaluate("apple.state === 'idle'"));
+  // Multi-tab terminals without a title match allow cycling candidates via Tab.
+  fs.writeFileSync(multiFlag, '1');
+  const multi = await api('POST', '/petitions', {
+    request_id: crypto.randomUUID(),
+    task: 'Multi-tab switch',
+    agent: 'Agent',
+    variety: 'Fuji',
+  });
+  await until(async () => (await evaluate('currentDetails.task')) === multi.task);
+  const initialAgent = await evaluate('currentAgent');
+  const candidates = await evaluate('candidateAgents');
+  assert.equal(candidates.length, 2);
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab'}))");
+  await until(async () => (await evaluate('currentAgent')) !== initialAgent);
+  const switchedAgent = await evaluate('currentAgent');
+  await evaluate('feed()');
+  await until(async () => (await api('GET', `/petitions/${multi.id}`)).delivery_status === 'sent');
+  const switchedRow = await api('GET', `/petitions/${multi.id}`);
+  assert.equal(switchedRow.agent.toUpperCase(), switchedAgent);
+  fs.unlinkSync(multiFlag);
+  assert.equal((await api('GET', '/snapshot')).total_apples, 3);
   await until(async () => await evaluate("apple.state === 'idle'"));
   const mcpProgram = `
 import anyio, json, os, sys
@@ -250,13 +307,15 @@ anyio.run(main)
   try {
     await until(async () => (await evaluate('currentDetails.task')) === 'MCP chat reward');
     assert.equal(await evaluate('currentDetails.delivery'), 'mcp');
+    await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown'}))");
+    assert.equal(await evaluate('variety'), 'Granny Smith');
     await evaluate('feed()');
     assert.equal(await clientDone, 0, clientErrors);
     assert.match(toolResponse, /for YOU, Codex/);
     assert.match(toolResponse, /next message in this conversation/);
-    assert.match(toolResponse, /Cosmic Crisp/);
+    assert.match(toolResponse, /This Granny Smith is for YOU/);
     const finalState = await api('GET', '/snapshot');
-    assert.equal(finalState.total_apples, 3);
+    assert.equal(finalState.total_apples, 4);
     assert.equal(finalState.history.at(-1).delivery_status, 'mcp');
   } finally {
     if (mcpClient.exitCode === null) mcpClient.kill();
@@ -264,10 +323,12 @@ anyio.run(main)
   console.log(
     'Actual Electron: cursor feeder, named manual recipient with stubbed chat input, and real MCP reward-to-chat response passed.',
   );
+  finished = true;
   ws.close();
 })()
   .catch((error) => {
     console.error(error);
+    if (appLogs()) console.error('Electron log:\n' + appLogs());
     process.exitCode = 1;
   })
   .finally(async () => {

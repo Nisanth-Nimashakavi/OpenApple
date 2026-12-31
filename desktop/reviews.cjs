@@ -30,13 +30,18 @@ class Reviews {
     this.paused = false;
     return this.refresh();
   }
-  decide(id, outcome, note) {
+  decide(id, outcome, note, variety) {
     this.serial = this.serial
       .catch(() => {})
       .then(async () => {
         if (!this.current || this.current.id !== id)
           throw new Error('This review is no longer active');
-        const result = await this.backend.call('decide', { request_id: id, outcome, note });
+        const result = await this.backend.call('decide', {
+          request_id: id,
+          outcome,
+          note,
+          ...(variety ? { variety } : {}),
+        });
         this.current = null;
         this.paused = true;
         return result;
