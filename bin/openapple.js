@@ -59,7 +59,8 @@ try {
     rememberDesktop();
     const electron = electronBinary();
     // Keep the launcher alive so startup failure has an observable exit status.
-    const child = spawn(electron, [root, ...args], { stdio: 'inherit', windowsHide: true });
+    // Never with windowsHide: Windows would also hide the first message box the desktop shows.
+    const child = spawn(electron, [root, ...args], { stdio: 'inherit' });
     child.on('error', (error) => {
       console.error(`OpenApple: ${error.message}`);
       process.exitCode = 1;

@@ -2,6 +2,7 @@
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const readline = require('node:readline');
+const { patience } = require('./patience.cjs');
 
 class Backend extends EventEmitter {
   constructor(python, options = {}) {
@@ -42,7 +43,7 @@ class Backend extends EventEmitter {
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
-      clearTimeout(pending.timer);
+      pending.answered();
       if (message.error) pending.reject(new Error(message.error));
       else pending.resolve(message.result);
     });
@@ -51,7 +52,7 @@ class Backend extends EventEmitter {
     if (this.failure) return;
     this.failure = error;
     for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer);
+      pending.answered();
       pending.reject(error);
     }
     this.pending.clear();
@@ -61,11 +62,11 @@ class Backend extends EventEmitter {
     if (this.failure) return Promise.reject(this.failure);
     return new Promise((resolve, reject) => {
       const id = ++this.sequence;
-      const timer = setTimeout(() => {
+      const answered = patience(12000, () => {
         this.pending.delete(id);
         reject(new Error('Backend operation timed out'));
-      }, 12000);
-      this.pending.set(id, { resolve, reject, timer });
+      });
+      this.pending.set(id, { resolve, reject, answered });
       this.child.stdin.write(JSON.stringify({ id, operation, arguments: args }) + '\n');
     });
   }
