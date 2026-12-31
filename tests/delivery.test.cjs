@@ -24,7 +24,7 @@ function fixture() {
         return { stdout: JSON.stringify([chat]) };
       if (command === 'hyprctl' && args.includes('activewindow'))
         return { stdout: JSON.stringify(active) };
-      if (command === 'wtype' && args[0] === '--' && afterTyping) active = afterTyping;
+      if (command === 'wtype' && args.includes('--') && afterTyping) active = afterTyping;
       return { stdout: '' };
     },
   });
@@ -57,8 +57,8 @@ test('manual feed identifies one recipient and sends a request for a chat reacti
   await delivery.prepare(target);
   const receipt = await delivery.send(target, 'Fuji');
   assert.equal(receipt.status, 'sent');
-  const typing = calls.find((call) => call.command === 'wtype' && call.args[0] === '--');
-  assert.equal(typing.args[1], '# 🍎 You get a Fuji!');
+  const typing = calls.find((call) => call.command === 'wtype' && call.args.includes('--'));
+  assert.equal(typing.args.at(-1), '# 🍎 You get a Fuji!');
   assert.deepEqual(calls.at(-1), { command: 'wtype', args: ['-k', 'Return'] });
 });
 
@@ -116,7 +116,7 @@ test('focus switching while typing prevents submission into the new window', asy
   const target = await delivery.focused();
   afterTyping({ ...chat, address: '0xother' });
   await assert.rejects(delivery.send(target, 'Honeycrisp'), /not submitted/);
-  assert.ok(!calls.some((call) => call.command === 'wtype' && call.args[0] === '-k'));
+  assert.ok(!calls.some((call) => call.command === 'wtype' && call.args.includes('-k')));
 });
 
 test('unsupported desktops do not receive blind global input', async () => {
@@ -142,7 +142,7 @@ test('overlay positioning affects only the feeder owned by this process', async 
   const dispatches = calls.filter((call) => call.args[0] === 'dispatch');
   assert.deepEqual(
     dispatches.map((call) => call.args[1]),
-    ['setfloating', 'resizewindowpixel', 'movewindowpixel'],
+    ['setfloating', 'resizewindowpixel', 'movewindowpixel', 'focuswindow'],
   );
   assert.ok(dispatches.every((call) => call.args[2].includes('address:0x123')));
 });
@@ -160,35 +160,109 @@ test('typed rewards stay on one commented line if a terminal is mistakenly selec
   const { delivery, calls } = fixture();
   const target = await delivery.focused();
   await delivery.send(target, 'Fuji\nwrong', 'Nice fix\r\nDo it again');
-  const message = calls.find((call) => call.command === 'wtype').args[1];
+  const message = calls.find((call) => call.command === 'wtype').args.at(-1);
   assert.ok(message.startsWith('# '));
   assert.ok(!/[\r\n]/.test(message));
   assert.match(message, /Nice fix/);
 });
 
-test('X11 discovers terminal identity and sends literal Unicode arguments', async () => {
+// A stand-in for xdotool and xprop. `windows` lists the bottom window first, as X11 does.
+function fakeX11(windows, { old = false, ps = '', stealsFocus = 0, unfocused = false } = {}) {
   const calls = [];
+  let active = windows.at(-1).id;
+  const run = async (command, args) => {
+    calls.push({ command, args });
+    const found = windows.find((window) => args.includes(window.id));
+    const answers = {
+      getactivewindow: () => {
+        if (unfocused) throw new Error('XGetWindowProperty[_NET_ACTIVE_WINDOW] failed (code=1)');
+        return active;
+      },
+      getwindowpid: () => found.pid,
+      getwindowname: () => found.title,
+      getwindowclassname: () => {
+        if (old) throw new Error('xdotool: Unknown command: getwindowclassname');
+        return found.class;
+      },
+      windowactivate: () => {
+        if (stealsFocus-- <= 0) active = args.at(-1);
+        return '';
+      },
+      '-root': () =>
+        `_NET_CLIENT_LIST_STACKING(WINDOW): window id # ${windows
+          .map((window) => `0x${Number(window.id).toString(16)}`)
+          .join(', ')}\n_NET_CLIENT_LIST:  not found.`,
+      '-id': () => `WM_CLASS(STRING) = "${found.class}-server", "${found.class}"\n`,
+      '-eo': () => ps,
+    };
+    return { stdout: `${answers[args[0]]?.() ?? ''}\n` };
+  };
   const delivery = new ChatDelivery({
     platform: 'linux',
     environment: { DISPLAY: ':99' },
-    run: async (command, args) => {
-      calls.push({ command, args });
-      const values = {
-        getactivewindow: '123\n',
-        search: '123\n',
-        getwindowpid: '42\n',
-        getwindowclassname: 'kitty\n',
-        getwindowname: 'Codex\n',
-      };
-      return { stdout: values[args[0]] || '' };
-    },
+    submitDelay: 0,
+    run,
   });
-  const target = await delivery.focused();
+  return { delivery, calls };
+}
+
+for (const old of [false, true])
+  test(`X11 finds the agent and sends literal Unicode with ${old ? 'an old' : 'a current'} xdotool`, async () => {
+    const { delivery, calls } = fakeX11(
+      [{ id: '123', pid: 42, class: 'Gnome-terminal', title: 'Codex' }],
+      { old },
+    );
+    const target = await delivery.focused();
+    await delivery.prepare(target);
+    await delivery.send(target, 'Fuji', 'literal $() `text`');
+    assert.equal(target.pid, 42);
+    const typed = calls.filter((call) => call.args[0] === 'type').map((call) => call.args);
+    assert.equal(
+      typed.map((args) => args.at(-1)).join(''),
+      '# 🍎 You get a Fuji! literal $() `text`',
+    );
+    // Terminals miss an emoji whose borrowed key is released at once.
+    assert.deepEqual(typed.find((args) => args.at(-1) === '🍎').slice(2, 4), ['--delay', '60']);
+    assert.deepEqual(calls.at(-1).args, ['key', '--clearmodifiers', 'Return']);
+  });
+
+test('X11 finds the agent when no window is focused', async () => {
+  const { delivery } = fakeX11([{ id: '7', pid: 70, class: 'kitty', title: '✳ Claude Code' }], {
+    unfocused: true,
+  });
+  assert.equal((await delivery.automatic()).address, '7');
+});
+
+test('one terminal process with several windows feeds the one that shows the agent', async () => {
+  const windows = [
+    { id: '7', pid: 70, class: 'Gnome-terminal', title: '✳ Fix login page' },
+    { id: '8', pid: 70, class: 'Gnome-terminal', title: 'Notes' },
+  ];
+  const ps = '71 70 claude pts/1 Sl+ claude\n81 70 bash pts/2 Ss+ bash\n';
+  const { delivery } = fakeX11(windows, { ps });
+  assert.equal((await delivery.automatic()).address, '7');
+  // A renamed session has no telling title, but it is still the only choice besides a shell.
+  windows[0].title = 'Launch video';
+  windows[1].title = '~/notes';
+  assert.equal((await delivery.automatic()).address, '7');
+});
+
+test('X11 finds Claude behind a task title and keeps asking until focus sticks', async () => {
+  const { delivery, calls } = fakeX11(
+    [
+      { id: '7', pid: 70, class: 'Xfce4-terminal', title: '✳ Fix login page' },
+      { id: '8', pid: 80, class: 'XTerm', title: 'plain shell' },
+    ],
+    {
+      stealsFocus: 2,
+      ps: '71 70 claude pts/1 Sl+ claude\n81 80 bash pts/2 Ss+ bash\n',
+    },
+  );
+  const target = await delivery.automatic();
+  assert.equal(target.agent, 'Claude');
+  assert.equal(target.address, '7');
   await delivery.prepare(target);
-  await delivery.send(target, 'Fuji', 'literal $() `text`');
-  assert.equal(target.pid, 42);
-  assert.match(calls.find((c) => c.args[0] === 'type').args.at(-1), /literal \$\(\) `text`/);
-  assert.deepEqual(calls.at(-1).args, ['key', '--clearmodifiers', 'Return']);
+  assert.equal(calls.filter((call) => call.args[0] === 'windowactivate').length, 3);
 });
 
 for (const platform of ['darwin', 'win32']) {
@@ -305,7 +379,7 @@ test('missing delivery utility surfaces the error without typing', async () => {
     platform: 'linux',
     environment: { DISPLAY: ':99' },
     run: async () => {
-      throw new Error('xdotool not found');
+      throw Object.assign(new Error('xdotool not found'), { code: 'ENOENT' });
     },
   });
   await assert.rejects(delivery.focused(), /xdotool not found/);
@@ -335,7 +409,6 @@ test('stale and concurrent feed decisions cannot focus or award twice', async ()
       },
     },
     targets: new Map([['one', {}]]),
-    window: { hide() {} },
   });
   await assert.rejects(
     coordinator.decide({ id: 'stale', outcome: 'approved' }),
@@ -374,7 +447,6 @@ test('delivery failures retain approval and record failure without replay', asyn
   const coordinator = new FeedCoordinator({
     reviews,
     targets: new Map([['one', {}]]),
-    window: { hide() {}, setFocusable() {}, setIgnoreMouseEvents() {}, showInactive() {} },
     delivery: {
       prepare: async () => {},
       send: async () => {
@@ -407,7 +479,6 @@ test('no detected agent still permits the original apple gesture without typing'
       decide: async () => ({ id: 'one', state: 'approved' }),
     },
     targets: new Map(),
-    window: {},
     delivery: {
       send: () => {
         throw new Error('Must not type');
@@ -446,10 +517,11 @@ test('Hyprland Lua dispatch is used when the classic syntax is rejected', async 
       'hl.dsp.window.float({action="enable", window="address:0x123"})',
       'hl.dsp.window.resize({x=70, y=80, window="address:0x123"})',
       'hl.dsp.window.move({x=5, y=6, window="address:0x123"})',
+      'hl.dsp.focus({window="address:0x123"})',
     ],
   );
   // Only the first dispatch probes the classic syntax.
-  assert.equal(calls.filter((args) => args[0] === 'dispatch').length, 5);
+  assert.equal(calls.filter((args) => args[0] === 'dispatch').length, 6);
 });
 
 test('multi-tab terminal uses kitty remote control when available to select the active tab agent', async () => {
@@ -513,7 +585,7 @@ test('multi-tab terminal uses kitty remote control when available to select the 
   assert.equal(auto.agent, 'Codex');
 });
 
-test('multi-tab terminal without kitty socket ranks by recent TTY activity, honors requestedAgent, and provides candidates', async () => {
+test("multi-tab terminal without kitty socket feeds the visible tab unless its title is a shell's", async () => {
   const kittyWindow = {
     address: '0x75462',
     class: 'kitty',
@@ -538,6 +610,8 @@ test('multi-tab terminal without kitty socket ranks by recent TTY activity, hono
     '201 200 codex pts/0 Sl+ codex',
     '300 75462 zsh pts/2 Ss zsh',
     '301 300 agy pts/2 Sl+ agy',
+    '400 75462 zsh pts/3 Ss zsh',
+    '401 400 node pts/3 Sl+ node bin/openapple.js',
   ].join('\n');
   const delivery = new ChatDelivery({
     platform: 'linux',
@@ -552,12 +626,86 @@ test('multi-tab terminal without kitty socket ranks by recent TTY activity, hono
       return { stdout: '' };
     },
   });
+  // A shell is visible, so an agent in a window of its own is the better choice.
+  for (const title of ['~/projects/shop', 'user@laptop: ~', 'zsh', 'node bin/openapple.js']) {
+    kittyWindow.title = title;
+    assert.equal((await delivery.automatic()).address, '0x99999', title);
+  }
+  backgroundClaude.mapped = false;
+  assert.equal(await delivery.automatic(), null);
+  // Codex's spinner says an agent is visible, but not which one.
+  kittyWindow.title = '⠋ Polish UI';
+  assert.equal((await delivery.automatic()).agent, 'Codex');
+  // A renamed Claude session has a plain title.
+  kittyWindow.title = 'Polish UI';
   const auto = await delivery.automatic();
   assert.equal(auto.address, '0x75462');
   assert.equal(auto.agent, 'Codex');
   assert.deepEqual(auto.candidates, ['Codex', 'AGY', 'Claude']);
   const requested = await delivery.automatic('claude');
-  assert.equal(requested.address, '0x75462');
   assert.equal(requested.agent, 'Claude');
   assert.deepEqual(requested.candidates, ['Claude']);
+  kittyWindow.title = '✳ Polish UI';
+  assert.deepEqual((await delivery.automatic()).candidates, ['Claude']);
+  // An idle Codex titles its tab with the project folder, and nothing else.
+  delivery.readCwd = (pid) => (pid === 201 ? '/home/user/shop' : '/home/user');
+  kittyWindow.title = 'shop';
+  assert.deepEqual((await delivery.automatic()).candidates, ['Codex']);
+  kittyWindow.title = '~/shop';
+  assert.equal(await delivery.automatic(), null);
+});
+
+test('a terminal that only mentions an agent is not mistaken for one', () => {
+  const named = (title) => agentFor({ class: 'kitty', title });
+  for (const title of ['~/claude', '~/claude-app', 'vim CLAUDE.md', '~/src/codex/bin', 'C:\\codex'])
+    assert.equal(named(title), null, title);
+  assert.equal(named('✳ Fix the Codex adapter'), 'Claude');
+  assert.equal(named('◇  Ready (claude)'), 'Gemini');
+  assert.equal(named('claude --resume'), 'Claude');
+  assert.equal(named('npx @google/gemini-cli'), 'Gemini');
+  assert.equal(named('claude-code'), 'Claude');
+  assert.equal(named('Ask Claude.'), 'Claude');
+});
+
+test('a pty opened by an agent is not counted as another tab', () => {
+  const { terminalAgent } = require('../desktop/delivery.cjs');
+  const processes =
+    '100 123 zsh pts/1 Ss zsh\n101 100 codex pts/1 Sl+ codex\n102 101 bash pts/7 Ss+ bash';
+  assert.equal(terminalAgent(123, processes), 'Codex');
+});
+
+test('the Kitty that started OpenApple is not asked about other Kitty windows', () => {
+  const environment = { KITTY_LISTEN_ON: 'unix:/tmp/other', KITTY_PID: '5', XDG_RUNTIME_DIR: '/x' };
+  const delivery = new ChatDelivery({ platform: 'linux', environment });
+  assert.equal(delivery.kittySocketFor(5), 'unix:/tmp/other');
+  assert.equal(delivery.kittySocketFor(999999999), null);
+});
+
+test('a refused feed looks its chat up again and gives the apple back', async () => {
+  const { FeedCoordinator } = require('../desktop/feeding.cjs');
+  const current = { id: 'one', source: 'desktop' };
+  const targets = new Map([['one', { title: 'old title' }]]);
+  let shown = 0;
+  const feeder = new FeedCoordinator({
+    reviews: {
+      current,
+      decide: async () => {
+        throw new Error('Backend operation timed out');
+      },
+    },
+    targets,
+    release() {},
+    showRequest: async () => shown++,
+    delivery: {
+      prepare: async () => {
+        throw new Error('That chat changed or closed.');
+      },
+    },
+  });
+  await assert.rejects(feeder.decide({ id: 'one', outcome: 'approved' }), /changed or closed/);
+  assert.equal(targets.size, 0);
+  assert.equal(shown, 1);
+  // Nothing was saved, so the operator can try again.
+  await assert.rejects(feeder.decide({ id: 'one', outcome: 'approved' }), /timed out/);
+  assert.equal(shown, 2);
 });

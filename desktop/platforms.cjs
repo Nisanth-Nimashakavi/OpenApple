@@ -41,7 +41,12 @@ class WindowsSession {
     child.on('close', () => ended());
     child.stdin.on('error', () => {});
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
-      const reply = JSON.parse(line);
+      let reply;
+      try {
+        reply = JSON.parse(line);
+      } catch {
+        return; // Stray PowerShell output is not a reply.
+      }
       const waiting = this.pending.get(reply.id);
       this.pending.delete(reply.id);
       if (reply.error) waiting?.reject(new Error(reply.error));
@@ -81,12 +86,18 @@ function nativeAdapter(platform, environment, command, session = null) {
     environment.DISPLAY
   ) {
     const xdo = (...args) => command('xdotool', args);
+    // xdotool 3.20160805, still shipped by Debian 12 and Ubuntu 24.04, cannot read the class.
+    const className = (id) =>
+      xdo('getwindowclassname', id).catch(async () => {
+        const output = await command('xprop', ['-id', id, 'WM_CLASS']);
+        return output.match(/"([^"]*)"\s*$/)?.[1] || '';
+      });
     const inspect = async (id) => {
       id = id.trim();
       if (!/^\d+$/.test(id)) return null;
       const [pid, app, title] = await Promise.all([
         xdo('getwindowpid', id),
-        xdo('getwindowclassname', id),
+        className(id),
         xdo('getwindowname', id),
       ]);
       return {
@@ -97,19 +108,59 @@ function nativeAdapter(platform, environment, command, session = null) {
         mapped: true,
       };
     };
+    // The window manager's own list also has other workspaces and minimized windows.
+    const windowIds = async () => {
+      const output = await command('xprop', [
+        '-root',
+        '_NET_CLIENT_LIST_STACKING',
+        '_NET_CLIENT_LIST',
+      ]).catch(() => '');
+      const managed = output.split('\n').find((line) => /0x[0-9a-f]/i.test(line));
+      if (managed) return managed.match(/0x[0-9a-f]+/gi).map((id) => String(Number(id)));
+      return (await xdo('search', '--onlyvisible', '--name', '.')).trim().split(/\s+/);
+    };
+    const isActive = async ({ address }) =>
+      (await xdo('getactivewindow').catch(() => '')).trim() === address;
     return {
-      active: async () => inspect(await xdo('getactivewindow')),
-      list: async () => {
-        const ids = (await xdo('search', '--onlyvisible', '--name', '.')).trim().split(/\s+/);
-        return (await Promise.all(ids.map((id) => inspect(id).catch(() => null)))).filter(Boolean);
+      // Window ids carry a local process id here, so agents can be found without a telling title.
+      processes: true,
+      // An empty desktop or a panel leaves no usable active window, which is not a failure.
+      active: async () => {
+        try {
+          return await inspect(await xdo('getactivewindow'));
+        } catch (error) {
+          if (error.code === 'ENOENT') throw error;
+          return null;
+        }
       },
-      focus: (target) => xdo('windowactivate', '--sync', target.address),
-      type: (message) =>
-        command(
-          'xdotool',
-          ['type', '--clearmodifiers', '--delay', '1', '--', message],
-          Math.max(2000, message.length * 8 + 1000),
-        ),
+      // Both sources list the bottom window first; the one on top was used last.
+      list: async () =>
+        (await Promise.all((await windowIds()).map((id) => inspect(id).catch(() => null))))
+          .filter(Boolean)
+          .reverse(),
+      // Where focus follows the mouse, the window under the pointer can take the keyboard back
+      // once, so ask again until it sticks. `--sync` would wait for that forever.
+      focus: async (target) => {
+        for (let attempt = 0; attempt < 10; attempt++) {
+          await xdo('windowactivate', target.address);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          if (await isActive(target)) return;
+        }
+      },
+      // xdotool borrows a spare key for characters the keyboard lacks. Terminals need a moment
+      // to notice, or the emoji goes missing.
+      type: async (message, target) => {
+        for (const [index, part] of message.match(/[ -~]+|[^ -~]+/g).entries()) {
+          if (index && !(await isActive(target)))
+            throw new Error('Focus changed while typing. The message was not submitted.');
+          const delay = /[ -~]/.test(part) ? 1 : 60;
+          await command(
+            'xdotool',
+            ['type', '--clearmodifiers', '--delay', String(delay), '--', part],
+            2000 + part.length * (delay * 2 + 8),
+          );
+        }
+      },
       enter: () => xdo('key', '--clearmodifiers', 'Return'),
     };
   }

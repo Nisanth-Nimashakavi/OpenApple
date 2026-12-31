@@ -18,7 +18,7 @@ openapple setup      # connects Claude Code, Codex, Gemini CLI and AGY
 openapple            # puts an apple on your cursor and adds the tray icon
 ```
 
-Restart your agent after setup so it loads the new tools. On Linux, typing into the terminal also needs `wtype` (Hyprland) or `xdotool` (X11).
+Restart your agent after setup so it loads the new tools. On Linux, typing into the terminal also needs `wtype` (Hyprland) or `xdotool` and `xprop` (X11). On X11 without a compositor such as `picom`, the screen turns black while an apple is out.
 
 `setup` installs a private Python environment in `~/.openapple/runtime` and adds an `openapple` entry to each agent's MCP config, backing up any existing file first. It does not install global agent instructions.
 
@@ -68,13 +68,13 @@ The apple changes the picture, the message, and the joke, not how the agent work
 
 The terminal receives only a short message such as `🍎 You get a Honeycrisp!`; the MCP server's instructions tell the agent how to react, so agents without OpenApple's MCP server respond however they like.
 
-OpenApple automatically selects a recognized agent terminal, using the focused window first and the original recent-window/process fallback on Hyprland. Keep the intended agent terminal/tab active. On Hyprland, if more than one agent is running in the chosen terminal, the badge offers **Tab to Switch**: press Tab to move the apple to the next agent before you click. An apple requested for a specific agent (`--agent codex`) stays with that agent.
+OpenApple automatically selects a recognized agent terminal, using the focused window first and the original recent-window/process fallback on Hyprland. Keep the intended agent terminal/tab active; OpenApple does not type while a plain shell tab is showing. On Hyprland, if more than one agent is running in the chosen terminal, the badge offers **Tab to Switch**: press Tab to move the apple to the next agent before you click. An apple requested for a specific agent (`--agent codex`) stays with that agent.
 
 As in the original, an apple can be crunched and recorded when no agent is detected, but no keyboard message is sent in that case.
 
 For MCP, setup registers four tools: `petition_for_apple`, `feed_apple` (an alias requiring the same review), `view_orchard`, and `list_apple_varieties`. An approved petition returns the apple to the **same requesting conversation**, with the variety, celebration buff, human feedback, and an explicit request for the agent to react in its next chat message. The app does not fabricate a chat reply. Rejections, cancellation, and expiry report their actual outcome. A headless agent can reach an already-running desktop under the same user/data directory; without a desktop the tool reports unavailable and grants nothing.
 
-Direct delivery has adapters for Hyprland (`hyprctl` + `wtype`), Linux X11 (`xdotool`), macOS (System Events), and Windows (PowerShell + Win32 Unicode input). **X11 and macOS are experimental: their adapters have not passed native checks yet.** Windows passed native checks in Windows Terminal and the classic console on Windows 11. macOS requires Accessibility/Automation permission for the host launching OpenApple; on Windows, the helper script runs with a process-only execution policy bypass, but Group Policy can still block it, and Windows blocks input into terminals running as administrator. Failures are reported without replaying the message.
+Direct delivery has adapters for Hyprland (`hyprctl` + `wtype`), Linux X11 (`xdotool`), macOS (System Events), and Windows (PowerShell + Win32 Unicode input). On other Wayland desktops, including GNOME, KDE Plasma, Sway, niri, and COSMIC, agents can ask for apples and you can award them, but OpenApple cannot type into the terminal. X11 passed checks on 13 virtual desktops, listed in [the validation notes](docs/VALIDATION.md). **macOS is experimental: its adapter has not passed native checks yet.** Windows passed native checks in Windows Terminal and the classic console on Windows 11. macOS requires Accessibility/Automation permission for the host launching OpenApple; on Windows, the helper script runs with a process-only execution policy bypass, but Group Policy can still block it, and Windows blocks input into terminals running as administrator. Failures are reported without replaying the message.
 
 Only eligible terminals are considered for direct delivery; browser chats and unrelated applications are excluded. On Windows, a terminal is recognized by an agent name in its title, or by matching its title to the console of a running agent; if a plain shell has the same title, it is skipped. Keep the intended agent input selected, and answer any permission question first, because OpenApple presses Enter after its message: terminal panes are not inspected, and multiple agent tabs in one terminal process can make the original automatic selection ambiguous. Other Wayland compositors use MCP. History records the named recipient and delivery outcome separately.
 
@@ -102,7 +102,8 @@ A Python-only install provides `openapple-cli` and `openapple-server`, with no d
 | Python domain, MCP stdio, bridge and packaged entry points | Automated integration tests; see CI for completed runs. |
 | Linux/macOS/Windows Python and Node logic | CI matrix configured; local results are in [validation notes](docs/VALIDATION.md). |
 | Native desktop and chat delivery on Windows | Passed on one Windows 11 virtual machine (2026-12-30) with a stand-in agent, and with Claude Code, Codex and Gemini CLI connected to a stand-in model; see [validation notes](docs/VALIDATION.md). |
-| Native desktop and chat delivery on macOS and Linux X11 | Experimental; no native acceptance results yet. |
+| Native desktop and chat delivery on Linux X11 | Passed on 13 virtual desktops with a stand-in agent; not yet with real agents. |
+| Native desktop and chat delivery on macOS | Experimental; no native acceptance results yet. |
 | Desktop renderer, click-to-feed and MCP reply | Automated in real Electron on Linux, with OS typing stubbed. |
 
 Do not infer native platform validation from a passing headless test. This project uses local OS-user permissions; it does not isolate hostile code already executing as your account. The authenticated bridge binds only to loopback and never exposes an HTTP approval endpoint. Details: [architecture and trust boundary](docs/ARCHITECTURE.md).

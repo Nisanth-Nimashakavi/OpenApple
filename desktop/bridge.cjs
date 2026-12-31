@@ -83,7 +83,7 @@ function handler(options) {
       let bytes = 0;
       for await (const chunk of req) {
         bytes += chunk.length;
-        if (bytes > 16384) {
+        if (bytes > 32768) {
           send(413, { error: 'Payload too large' });
           return;
         }

@@ -151,7 +151,7 @@ test('bridge rejects unauthenticated, wrong-origin, malformed and grant requests
     (
       await request(options, 'POST', '/petitions', {
         request_id: crypto.randomUUID(),
-        task: 'x'.repeat(20000),
+        task: 'x'.repeat(40000),
       })
     ).code,
     413,

@@ -501,3 +501,22 @@ def test_pinned_apple_survives_a_restart_and_can_return_to_auto(tmp_path):
 
 def test_every_apple_has_a_short_menu_tag():
     assert all(0 < len(v.tag) <= 20 and "&" not in v.tag for v in list_varieties())
+
+
+def test_long_unicode_tasks_are_not_inflated_by_json_escapes(tmp_path, monkeypatch):
+    from openapple import gui
+
+    monkeypatch.setenv("OPENAPPLE_DATA_DIR", str(tmp_path))
+    (tmp_path / "bridge.token").write_text("a" * 64, encoding="utf-8")
+    sent = {}
+
+    class Opener:
+        def open(self, request, timeout):
+            sent["body"] = request.data
+            raise OSError("stop here")
+
+    monkeypatch.setattr(gui.urllib.request, "build_opener", lambda *_: Opener())
+    with pytest.raises(gui.DesktopUnavailable):
+        gui.bridge_request("POST", "/petitions", {"task": "漢" * 4000})
+    assert len(sent["body"]) < 16384
+    assert json.loads(sent["body"])["task"] == "漢" * 4000

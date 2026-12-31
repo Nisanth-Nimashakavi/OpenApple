@@ -98,7 +98,12 @@ document.addEventListener('mousedown', (e) => {
 
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// An apple can arrive in the middle of a sentence. The next Space or Enter belongs to that
+// sentence, so it only feeds after a pause.
+let lastTyped = 0;
 document.addEventListener('keydown', (e) => {
+  const typing = e.repeat || Date.now() - lastTyped < 1000;
+  if (!/^(Arrow|Tab|Shift|Control|Alt|Meta)/.test(e.key)) lastTyped = Date.now();
   if (e.key === 'Escape') {
     cancel();
   } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && apple.state === 'held') {
@@ -108,7 +113,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     cycleAgent();
   } else if (e.key === 'Enter' || e.key === ' ') {
-    if (apple.state === 'held') feed();
+    if (apple.state === 'held' && !typing) feed();
   }
 });
 
@@ -484,7 +489,7 @@ function drawApple() {
 
   // 5. Floating Interactive Badge (below apple when held)
   if (apple.state === 'held') {
-    const badgeY = apple.y + bob + 54;
+    const badgeY = Math.max(8, Math.min(H - 34, apple.y + bob + 54));
     const badgeTarget = currentAgent === 'UNIVERSAL' ? 'AGENT' : currentAgent;
     const switchHint = candidateAgents.length > 1 ? ' • Tab to Switch' : '';
     const article = /^[aeiou]/i.test(variety) ? 'an' : 'a';
@@ -497,7 +502,8 @@ function drawApple() {
       padY = 7;
     const boxW = textWidth + padX * 2;
     const boxH = 26;
-    const boxX = apple.x - boxW / 2;
+    // Keep the label readable when the cursor is near an edge of the screen.
+    const boxX = Math.max(8, Math.min(W - boxW - 8, apple.x - boxW / 2));
 
     // Pill background with glassmorphism
     ctx.beginPath();
@@ -515,7 +521,7 @@ function drawApple() {
     ctx.fillStyle = '#a6e3a1';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(badgeText, apple.x, badgeY + boxH / 2);
+    ctx.fillText(badgeText, boxX + boxW / 2, badgeY + boxH / 2);
     ctx.restore();
   }
 }
@@ -602,8 +608,10 @@ if (window.bridge) {
   window.bridge.onSpawnApple((details) => {
     currentDetails = details || {};
     busy = false;
-    mouseX = details.cursor ? details.cursor.x - details.bounds.x : W / 2;
-    mouseY = details.cursor ? details.cursor.y - details.bounds.y : H / 2;
+    if (details.cursor) {
+      mouseX = details.cursor.x - details.bounds.x;
+      mouseY = details.cursor.y - details.bounds.y;
+    }
     taskSummary = details.task || 'Good job on the task!';
     variety = details.variety || 'Honeycrisp';
     currentAgent =
@@ -612,8 +620,9 @@ if (window.bridge) {
       details.delivery !== 'mcp' && Array.isArray(details.candidates) ? details.candidates : [];
     switchPromise = null;
     apple.state = 'held';
-    apple.x = mouseX || W / 2;
-    apple.y = mouseY || H / 2;
+    lastTyped = Date.now();
+    apple.x = mouseX;
+    apple.y = mouseY;
     apple.vx = 0;
     apple.vy = 0;
     apple.angle = 0;

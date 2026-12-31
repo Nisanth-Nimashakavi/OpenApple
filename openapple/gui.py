@@ -33,7 +33,7 @@ def bridge_request(method: str, route: str, payload: dict[str, Any] | None = Non
         token = (data_directory() / "bridge.token").read_text(encoding="utf-8").strip()
         if len(token) != 64:
             raise DesktopUnavailable("Invalid bridge credentials")
-        data = json.dumps(payload).encode() if payload is not None else None
+        data = json.dumps(payload, ensure_ascii=False).encode() if payload is not None else None
         request = urllib.request.Request(
             f"http://127.0.0.1:{_port()}{route}",
             data=data,

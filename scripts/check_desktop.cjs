@@ -191,6 +191,11 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     variety: 'Golden Delicious',
   });
   await until(async () => (await evaluate('currentDetails.task')) === third.task);
+  // An apple that arrives while the operator is typing is not approved by the next Space or Enter.
+  for (const typed of ['h', 'i', ' ', 'Enter'])
+    await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'${typed}'}))`);
+  assert.equal(await evaluate('busy'), false);
+  assert.equal((await api('GET', `/petitions/${third.id}`)).state, 'pending');
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
   await until(async () => (await api('GET', `/petitions/${third.id}`)).state === 'cancelled');
   assert.equal((await api('GET', `/petitions/${third.id}`)).state, 'cancelled');

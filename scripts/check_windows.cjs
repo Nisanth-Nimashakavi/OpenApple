@@ -480,7 +480,7 @@ test('an MCP petition returns to its own chat and types nothing', async () => {
     console.log(`Electron log:\n${logs}`);
     process.exitCode = 1;
   } else if (!process.env.OPENAPPLE_ARTIFACTS)
-    fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 })().catch((error) => {
   console.error(error, logs);
   process.exitCode = 1;

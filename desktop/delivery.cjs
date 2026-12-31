@@ -7,7 +7,7 @@ const { promisify } = require('node:util');
 const runFile = promisify(execFile);
 const { nativeAdapter, WindowsSession } = require('./platforms.cjs');
 const terminalClass =
-  /^(kitty|alacritty|ghostty|com\.mitchellh\.ghostty|wezterm|org\.wezfurlong\.wezterm|foot|xterm|gnome-terminal|org\.gnome\.terminal|konsole|terminal|iterm2|windowsterminal|powershell|pwsh|cmd|mintty|conhost|wezterm-gui)$/;
+  /^(kitty|alacritty|ghostty|com\.mitchellh\.ghostty|wezterm|org\.wezfurlong\.wezterm|foot|xterm|gnome-terminal|org\.gnome\.terminal|konsole|org\.kde\.konsole|xfce4-terminal|mate-terminal|kgx|org\.gnome\.console|ptyxis|org\.gnome\.ptyxis|terminal|iterm2|windowsterminal|powershell|pwsh|cmd|mintty|conhost|wezterm-gui)$/;
 const AGENT_NAMES = {
   codex: 'Codex',
   claude: 'Claude',
@@ -34,6 +34,11 @@ function matchAgentName(name, args = '') {
   if (/\/claude\/versions\/[^/\s]+/.test(args || '')) return 'Claude';
   return null;
 }
+
+// Agents lead the title with one of these (Codex uses the braille spinner); shells do not.
+const CLAUDE_GLYPH = /^[✢✳✶✻✽]\s/u;
+const GEMINI_GLYPH = /^[◇✦✋]\s/u;
+const STATUS_GLYPH = /^[✢✳✶✻✽◇✦✋\u2800-\u28ff]\s/u;
 
 // Agent CLIs animate a leading status glyph (spinner, ✳) in the terminal title while
 // they work, so compare titles without it; a different tab or chat still mismatches.
@@ -74,21 +79,26 @@ function terminalAgents(pid, processText) {
     });
   }
   const entries = [],
+    foreground = [],
     terminals = new Set(),
     visited = new Set();
-  const visit = (parent) => {
+  const visit = (parent, insideAgent = false) => {
     if (visited.has(parent)) return;
     visited.add(parent);
     for (const child of children.get(parent) || []) {
-      if (child.tty !== '?') terminals.add(child.tty);
+      // A pty opened by an agent for its own commands is not another tab.
+      if (child.tty !== '?' && !insideAgent) terminals.add(child.tty);
       const agent = matchAgentName(child.name, child.args);
       if (agent && child.tty !== '?' && child.stat.includes('+'))
         entries.push({ agent, pid: child.pid, tty: child.tty, args: child.args });
-      visit(child.pid);
+      if (child.tty !== '?' && child.stat.includes('+')) foreground.push(child);
+      visit(child.pid, insideAgent || !!agent);
     }
   };
   visit(pid);
-  return { entries, terminals };
+  const busy = new Set(entries.map((entry) => entry.tty));
+  const others = foreground.filter((child) => !busy.has(child.tty));
+  return { entries, terminals, others };
 }
 
 function terminalAgent(pid, processText, originalSelection = false) {
@@ -102,9 +112,15 @@ function agentFor(window) {
   const app = (window.class || '').toLowerCase();
   const title = window.title || '';
   if (!terminalClass.test(app)) return null;
-  const match = title.match(/\b(Codex|Claude|Gemini|AGY|Antigravity)\b/i);
+  // A shell in ~/claude-app or an editor on CLAUDE.md only mentions the name.
+  const match = title.match(
+    /(?<![\w.~/\\-])(?:@[\w-]+\/)?(Codex|Claude|Gemini|AGY|Antigravity)(?:-(?:code|cli))?(?![\w/\\-]|\.\w)/i,
+  );
   // Windows reports the agent process it found when the title does not name one.
   if (!match) return AGENT_NAMES[window.agent] || null;
+  // "✳ Fix the Codex adapter" is Claude working on something about Codex.
+  if (CLAUDE_GLYPH.test(title)) return 'Claude';
+  if (GEMINI_GLYPH.test(title)) return 'Gemini';
   return /^(agy|antigravity)$/i.test(match[1])
     ? 'AGY'
     : match[1][0].toUpperCase() + match[1].slice(1).toLowerCase();
@@ -116,6 +132,7 @@ class ChatDelivery {
     platform = process.platform,
     environment = process.env,
     statTty,
+    readCwd,
     submitDelay = 300,
   } = {}) {
     this.submitDelay = submitDelay;
@@ -131,6 +148,15 @@ class ChatDelivery {
           return 0;
         }
       });
+    this.readCwd =
+      readCwd ||
+      ((pid) => {
+        try {
+          return fs.readlinkSync(`/proc/${pid}/cwd`);
+        } catch {
+          return '';
+        }
+      });
     this.adapter = nativeAdapter(
       platform,
       environment,
@@ -143,6 +169,10 @@ class ChatDelivery {
       !!this.adapter ||
       (this.platform === 'linux' && !!this.environment.HYPRLAND_INSTANCE_SIGNATURE)
     );
+  }
+  // Whether a window's process tree can tell which agent runs in it.
+  get readsProcesses() {
+    return this.supported && (!this.adapter || !!this.adapter.processes);
   }
   async command(command, args, timeout = 2000) {
     const result = await this.run(command, args, {
@@ -182,7 +212,9 @@ class ChatDelivery {
     };
   }
   kittySocketFor(pid, processText = '') {
-    if (this.environment.KITTY_LISTEN_ON) return this.environment.KITTY_LISTEN_ON;
+    // This describes the Kitty that OpenApple was started from, which may not be this one.
+    const { KITTY_LISTEN_ON: inherited, KITTY_PID: owner } = this.environment;
+    if (inherited && (!owner || Number(owner) === pid)) return inherited;
     for (const line of processText.split('\n')) {
       const match = line.match(/^\s*(\d+)\s+\d+\s+\S+\s+\S+\s+\S+\s*(.*)$/);
       if (match && Number(match[1]) === pid) {
@@ -230,13 +262,18 @@ class ChatDelivery {
     const activePaneOf = (tab) =>
       (tab?.windows || []).find((pane) => pane.is_focused || pane.is_active) ||
       (tab?.windows || [])[0];
+    // One Kitty can own several windows, and the focused one may not be the one in question.
+    const titled = osWindows.filter((osw) => {
+      const tab = activeTabOf(osw);
+      return (
+        title &&
+        [tab?.title, activePaneOf(tab)?.title].some((other) => stableTitle(other) === title)
+      );
+    });
     const osWindow =
+      titled.find((osw) => osw.is_focused) ||
+      titled[0] ||
       osWindows.find((osw) => osw.is_focused) ||
-      osWindows.find((osw) => {
-        const tab = activeTabOf(osw);
-        const pane = activePaneOf(tab);
-        return title && (stableTitle(tab?.title) === title || stableTitle(pane?.title) === title);
-      }) ||
       osWindows.find((osw) => osw.is_active) ||
       osWindows.find((osw) => osw.last_focused) ||
       (osWindows.length === 1 ? osWindows[0] : null);
@@ -249,6 +286,29 @@ class ChatDelivery {
       if (agent) return agent;
     }
     return NO_AGENT;
+  }
+  // Shells title a tab with its folder, user@host, or the command it is running.
+  shownShell(title, others) {
+    if (/^(~|\/|\.\.|…|[\w.-]+@[\w.-]+)|^(ba|z|fi|da|k|tc|c|nu)?sh$|^nu$/.test(title)) return true;
+    return others.some(({ pid, name, args }) => {
+      const command = args.replace(/^\S*\//, '');
+      return [name, args, command, path.basename(this.readCwd(pid) || '')].includes(title);
+    });
+  }
+  // Which agents the visible tab may hold, judging by the window title.
+  agentsShownBy(title = '', entries, others, guess) {
+    const claude = entries.filter((entry) => entry.agent === 'Claude');
+    if (CLAUDE_GLYPH.test(title) && claude.length) return claude;
+    if (STATUS_GLYPH.test(title)) return entries;
+    const name = title.trim();
+    if (!name) return entries;
+    // An idle Codex shows only the name of its project folder.
+    const codex = entries.filter(
+      (entry) => entry.agent === 'Codex' && path.basename(this.readCwd(entry.pid) || '') === name,
+    );
+    if (codex.length) return codex;
+    // Agents also show plain titles, such as a renamed Claude session.
+    return guess && !this.shownShell(name, others) ? entries : [];
   }
   rankAgents(entries) {
     const bestByAgent = new Map();
@@ -267,7 +327,7 @@ class ChatDelivery {
       .sort((a, b) => b[1].activity - a[1].activity || b[1].pid - a[1].pid)
       .map(([agent]) => agent);
   }
-  async resolveTerminalWindow(window, processes, requestedAgent = 'Agent') {
+  async resolveTerminalWindow(window, processes, requestedAgent = 'Agent', guess = true) {
     if (!terminalClass.test((window?.class || '').toLowerCase())) return null;
     const isGeneric = ['agent', 'this chat'].includes(requestedAgent.toLowerCase());
     const kittyAgent = await this.kittyTabAgent(window, processes);
@@ -277,8 +337,11 @@ class ChatDelivery {
       const target = this.target(window, kittyAgent);
       return target ? { ...target, candidates: [kittyAgent] } : null;
     }
-    const { entries } = terminalAgents(window.pid, processes);
-    const ranked = this.rankAgents(entries);
+    const { entries, terminals, others } = terminalAgents(window.pid, processes);
+    // Keys go to the visible tab, which may be a plain shell.
+    const shown =
+      terminals.size > 1 ? this.agentsShownBy(window.title, entries, others, guess) : entries;
+    const ranked = this.rankAgents(shown);
     const matching = isGeneric
       ? ranked
       : ranked.filter((agent) => agent.toLowerCase() === requestedAgent.toLowerCase());
@@ -298,15 +361,20 @@ class ChatDelivery {
         processes = await this.command('ps', ['-eo', 'pid=,ppid=,comm=,tty=,stat=,args=']);
       return processes;
     };
+    // One process can own several windows, as in GNOME Terminal. Its agent may be in another one,
+    // so look for a telling title everywhere before settling for a plain one.
+    const alone = async (window) =>
+      (await this.windows()).filter(({ pid }) => pid === window.pid).length === 1;
     // If the currently active window is a multi-tab terminal without a title match,
     // resolve among its tabs before falling back to a background window in list().
-    if (!this.adapter && this.supported) {
+    if (this.readsProcesses) {
       const active = await this.active().catch(() => null);
       if (active && terminalClass.test((active.class || '').toLowerCase()) && !agentFor(active)) {
         const resolved = await this.resolveTerminalWindow(
           active,
           await readProcesses(),
           requestedAgent,
+          await alone(active),
         );
         if (resolved) return resolved;
       }
@@ -316,15 +384,21 @@ class ChatDelivery {
     // Original Hyprland behavior: most recently focused agent terminal, then
     // its foreground agent(s). Disambiguate kitty tabs via remote control when
     // available; otherwise rank by recent TTY activity and attach candidates.
-    if (!this.adapter && this.supported) {
+    if (this.readsProcesses) {
       const windows = (await this.windows()).sort(
         (a, b) => (a.focusHistoryID ?? 99) - (b.focusHistoryID ?? 99),
       );
       const processText = await readProcesses();
-      for (const window of windows) {
-        const resolved = await this.resolveTerminalWindow(window, processText, requestedAgent);
-        if (resolved) return resolved;
-      }
+      for (const guess of [false, true])
+        for (const window of windows) {
+          const resolved = await this.resolveTerminalWindow(
+            window,
+            processText,
+            requestedAgent,
+            guess || (await alone(window)),
+          );
+          if (resolved) return resolved;
+        }
     }
     return null;
   }
@@ -333,7 +407,7 @@ class ChatDelivery {
     if (!window) return null;
     const known = this.target(window);
     if (known || !terminalClass.test((window.class || '').toLowerCase())) return known;
-    if (this.adapter) return null;
+    if (!this.readsProcesses) return null;
     const processes = await this.command('ps', ['-eo', 'pid=,ppid=,comm=,tty=,stat=,args=']);
     const kittyAgent = await this.kittyTabAgent(window, processes);
     if (kittyAgent === NO_AGENT) return null;
@@ -348,7 +422,7 @@ class ChatDelivery {
       (a, b) => (a.focusHistoryID ?? 99) - (b.focusHistoryID ?? 99),
     );
     const needsProcesses =
-      !this.adapter &&
+      this.readsProcesses &&
       windows.some(
         (window) => terminalClass.test((window.class || '').toLowerCase()) && !agentFor(window),
       );
@@ -365,12 +439,38 @@ class ChatDelivery {
       })
       .filter(Boolean);
   }
+  // Wayland tells a program where the pointer is only while it is over one of its windows.
+  async cursor() {
+    if (!this.supported || this.adapter) return null;
+    const { x, y } = JSON.parse(await this.command('hyprctl', ['-j', 'cursorpos']));
+    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+  }
+  // Hyprland blurs whatever is behind a transparent window, which here is the whole screen.
+  // The rule has to exist before the window does, or the blur flashes.
+  async styleOverlay(title) {
+    if (!this.supported || this.adapter) return;
+    const fields =
+      'float=true, no_blur=true, no_anim=true, no_shadow=true, border_size=0, rounding=0';
+    const output = await this.command('hyprctl', [
+      'eval',
+      `hl.window_rule({name="openapple-feeder", match={title="^${title}$"}, ${fields}})`,
+    ]);
+    this.ruled = output.trim() === 'ok';
+  }
   async positionOverlay(pid, title, bounds) {
     if (!this.supported || this.adapter) return;
-    const windows = await this.windows();
-    const own = windows.find((window) => window.pid === pid && window.title === title);
+    let own;
+    // A window that was just shown takes a moment to reach the compositor.
+    for (let attempt = 0; attempt < 10 && !own; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 20));
+      own = (await this.windows()).find((window) => window.pid === pid && window.title === title);
+    }
     if (!own) return;
     const address = `address:${own.address}`;
+    // Releases before Lua configuration; the property was renamed along the way.
+    if (!this.ruled)
+      for (const property of ['noblur', 'no_blur', 'noanim', 'no_anim'])
+        await this.command('hyprctl', ['setprop', address, property, '1']).catch(() => {});
     await this.dispatch(
       ['setfloating', address],
       `hl.dsp.window.float(${lua({ action: 'enable', window: address })})`,
@@ -383,6 +483,16 @@ class ChatDelivery {
       ['movewindowpixel', `exact ${bounds.x} ${bounds.y},${address}`],
       `hl.dsp.window.move(${lua({ x: bounds.x, y: bounds.y, window: address })})`,
     );
+    // Until the mouse moves, Hyprland leaves the keyboard with the terminal, where Escape
+    // interrupts the agent instead of dropping the apple.
+    const pointer = await this.cursor().catch(() => null);
+    await this.dispatch(['focuswindow', address], `hl.dsp.focus(${lua({ window: address })})`);
+    // Focusing a window also throws the pointer to its center.
+    if (pointer)
+      await this.dispatch(
+        ['movecursor', String(pointer.x), String(pointer.y)],
+        `hl.dsp.cursor.move(${lua(pointer)})`,
+      );
   }
   // Hyprland 0.56+ replaced `hyprctl dispatch NAME ARGS` with Lua dispatcher expressions.
   // Try the classic form first and remember when the compositor wants Lua.
