@@ -55,6 +55,12 @@ switch ($Action) {
   'minimize' { [void][Probe]::ShowWindow([IntPtr][long]$A, 6) }
   'maximize' { [void][Probe]::ShowWindow([IntPtr][long]$A, 3) }
   'zoomed' { [Probe]::IsZoomed([IntPtr][long]$A) }
+  'button' {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $isButton = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $B
+    $box = [Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$A).FindFirst([Windows.Automation.TreeScope]::Descendants, $isButton).Current.BoundingRectangle
+    '{0} {1}' -f [int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2)
+  }
   'key' { [System.Windows.Forms.SendKeys]::SendWait($A) }
   'shot' {
     $r = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -96,9 +102,16 @@ const which = (name) => {
 };
 const HOSTS = {
   conhost: () => ['conhost.exe', ['cmd.exe', '/d', '/c']],
-  terminal: () => (which('wt.exe') ? ['wt.exe', ['-w', 'new', '--', 'cmd.exe', '/d', '/c']] : null),
-  // A tab in the Windows Terminal window that was used last.
-  tab: () => ['wt.exe', ['-w', '0', 'nt', '--', 'cmd.exe', '/d', '/c']],
+  terminal: () =>
+    which('wt.exe')
+      ? ['wt.exe', ['-w', `openapple-${process.pid}-${counter}`, '--', 'cmd.exe', '/d', '/c']]
+      : null,
+  // A tab in the terminal window opened just before. By name, because "the last used window" may be
+  // the one these checks run in.
+  tab: () => [
+    'wt.exe',
+    ['-w', `openapple-${process.pid}-${counter - 1}`, 'nt', '--', 'cmd.exe', '/d', '/c'],
+  ],
 };
 const opened = [];
 let counter = 0;
@@ -404,8 +417,18 @@ test('closing the terminal before the click never types elsewhere', async () => 
   await pause(4000);
   assert.equal(bystander.read(), '');
   assert.notEqual((await record(request)).delivery_status, 'sent');
-  if ((await record(request)).state === 'pending')
-    await api('POST', `/petitions/${request.id}/cancel`, {});
+  // The message about it can be closed, although the apple is waiting on top of everything.
+  const message = await until('error message', async () =>
+    (await helper.list()).find((w) => w.class === 'electron' && w.title === 'Error'),
+  );
+  shot('closed-chat');
+  input('move', ...input('button', message.address, 'OK').trim().split(' '));
+  input('click');
+  await until('error message closed', async () =>
+    (await helper.list()).every((w) => w.address !== message.address),
+  );
+  assert.equal((await record(request)).state, 'pending');
+  await api('POST', `/petitions/${request.id}/cancel`, {});
   closeAgent(bystander);
 });
 

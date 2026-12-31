@@ -101,6 +101,13 @@ function terminalAgents(pid, processText) {
   return { entries, terminals, others };
 }
 
+// An agent on another machine, in tmux or in a container is not among the processes here, but its
+// title comes through.
+const elsewhere = ({ args }) =>
+  /^(\S*\/)?(ssh|mosh|mosh-client|et|tmux|screen|zellij|docker|podman|kubectl|distrobox|toolbox|lxc|incus|flatpak-spawn)(\s|$)/.test(
+    args,
+  );
+
 function terminalAgent(pid, processText, originalSelection = false) {
   const { entries, terminals } = terminalAgents(pid, processText);
   const agents = new Set(entries.map((entry) => entry.agent));
@@ -112,12 +119,15 @@ function agentFor(window) {
   const app = (window.class || '').toLowerCase();
   const title = window.title || '';
   if (!terminalClass.test(app)) return null;
+  // macOS says which tab this is, so its agent is known and the title need not tell.
+  if (window.tty) return AGENT_NAMES[window.agent] || null;
+  // Windows reports the agent process it found, if it is sure. A title may only mention another.
+  if (AGENT_NAMES[window.agent]) return AGENT_NAMES[window.agent];
   // A shell in ~/claude-app or an editor on CLAUDE.md only mentions the name.
   const match = title.match(
     /(?<![\w.~/\\-])(?:@[\w-]+\/)?(Codex|Claude|Gemini|AGY|Antigravity)(?:-(?:code|cli))?(?![\w/\\-]|\.\w)/i,
   );
-  // Windows reports the agent process it found when the title does not name one.
-  if (!match) return AGENT_NAMES[window.agent] || null;
+  if (!match) return null;
   // "✳ Fix the Codex adapter" is Claude working on something about Codex.
   if (CLAUDE_GLYPH.test(title)) return 'Claude';
   if (GEMINI_GLYPH.test(title)) return 'Gemini';
@@ -135,6 +145,11 @@ const NEXT_TAB = [
     ['ctrl', 'Next'],
   ],
 ];
+// These have no way to bring back a title that was replaced.
+const forgetsTitles = (window) => /ghostty|wezterm/i.test(window.class);
+// WezTerm puts the tab's number, as in "[2/3] ", in front of the title that the agent set.
+const ownTitle = ({ class: app, title }) =>
+  /wezterm/i.test(app) ? title.replace(/^(\[Z\] )?(\[\d+\/\d+\] )?/, '') : title;
 const tabMark = () => `OpenApple ${Math.random().toString(36).slice(2, 8)}`;
 // The process, its parent, and so on upward.
 function ancestors(pid, processText) {
@@ -230,15 +245,44 @@ class ChatDelivery {
     });
     return result.stdout;
   }
+  // One line per process: id, parent, name, tty, state, command.
+  async processes() {
+    const list = () => this.command('ps', ['-eo', 'pid=,ppid=,comm=,tty=,stat=,args=']);
+    // Without it, titles still tell most agents apart.
+    const output = await list()
+      .catch(list)
+      .catch(() => '');
+    if (this.platform !== 'darwin') return output;
+    // There, a name is a path that may be cut off or contain spaces, and "no tty" is "??".
+    return output.replace(
+      /^\s*(\d+)\s+(\d+)\s+.*?\s+(\?\?|tty\w+|console)\s+(\S+)\s+(.*)$/gm,
+      (_, pid, parent, tty, stat, args) =>
+        `${pid} ${parent} - ${tty === '??' ? '?' : tty} ${stat} ${args}`,
+    );
+  }
+  // Names the agent in every tab whose tty is known.
+  async identify(windows) {
+    if (!windows.some((window) => window?.tty)) return windows;
+    // The whole system, because tabs that iTerm2 restores are no longer its own processes.
+    const processes = await this.processes();
+    const { entries, others } = terminalAgents(0, processes);
+    return windows.map((window) => {
+      if (!window?.tty) return window;
+      const here = ({ tty }) => tty === window.tty;
+      const remote = !processes || others.some((process) => here(process) && elsewhere(process));
+      const agent = entries.find(here)?.agent || (remote && agentFor({ ...window, tty: '' })) || '';
+      return { ...window, agent: agent.toLowerCase() };
+    });
+  }
   async active() {
     if (!this.supported) return null;
     return this.adapter
-      ? this.adapter.active()
+      ? (await this.identify([await this.adapter.active()]))[0]
       : JSON.parse(await this.command('hyprctl', ['-j', 'activewindow']));
   }
   async windows() {
     return this.adapter
-      ? this.adapter.list()
+      ? this.identify(await this.adapter.list())
       : JSON.parse(await this.command('hyprctl', ['-j', 'clients']));
   }
   target(window, agent = agentFor(window), allowUnknown = false) {
@@ -256,6 +300,7 @@ class ChatDelivery {
       address: window.address,
       pid: window.pid,
       class: window.class,
+      ...(window.tty && { tty: window.tty }),
       label: `${agent || 'Terminal'} · ${window.title || window.class}`,
     };
   }
@@ -293,6 +338,21 @@ class ChatDelivery {
       if (error?.code !== 'ENOENT') return null;
       return this.command('kitty', ['@', '--to', socket, ...args], 1000).catch(() => null);
     }
+  }
+  // The agent that a title names, and whether that is sure: "Compare Claude and Codex" may be the
+  // title of either, or of a tab that belongs to neither.
+  named(window, processes) {
+    const agent = agentFor(window);
+    const title = window.title || '';
+    if (!agent || window.tty || CLAUDE_GLYPH.test(title) || GEMINI_GLYPH.test(title))
+      return { agent, sure: !!agent };
+    const { entries, terminals, others } = terminalAgents(window.pid, processes);
+    const running = new Set(entries.map((entry) => entry.agent));
+    if (!running.size || (others.some(elsewhere) && !running.has(agent)))
+      return { agent, sure: true };
+    if (running.size === 1 && (terminals.size === 1 || running.has(agent)))
+      return { agent: [...running][0], sure: true };
+    return { agent: running.has(agent) ? agent : null, sure: false };
   }
   async kittyTabAgent(window, processText = '') {
     const output = await this.kittyRemote(window, processText, 'ls');
@@ -379,6 +439,7 @@ class ChatDelivery {
   }
   async resolveTerminalWindow(window, processes, requestedAgent = 'Agent', guess = true) {
     if (!terminalClass.test((window?.class || '').toLowerCase())) return null;
+    if (window.tty) return null; // Its agent is known, or it has none.
     const isGeneric = ['agent', 'this chat'].includes(requestedAgent.toLowerCase());
     const kittyAgent = await this.kittyTabAgent(window, processes);
     if (kittyAgent === NO_AGENT) return null;
@@ -389,9 +450,14 @@ class ChatDelivery {
     }
     const { entries, terminals, others } = terminalAgents(window.pid, processes);
     // Keys go to the visible tab, which may be a plain shell.
+    const named = agentFor(window);
+    const mentioned = entries.some(({ agent }) => agent === named);
     const shown =
-      terminals.size > 1 ? this.agentsShownBy(window.title, entries, others, guess) : entries;
+      terminals.size > 1 && !mentioned
+        ? this.agentsShownBy(window.title, entries, others, guess)
+        : entries;
     let ranked = this.rankAgents(shown);
+    if (mentioned) ranked = [named, ...ranked.filter((agent) => agent !== named)];
     if (terminals.size > 1 && ranked.length > 1) {
       const visible = await this.visibleAgent(window, shown).catch(() => null);
       if (visible && !isGeneric && visible.toLowerCase() !== requestedAgent.toLowerCase())
@@ -436,9 +502,12 @@ class ChatDelivery {
         shown = [...marks].find(([, { mark }]) => now.includes(mark)) || null;
       }
     } finally {
-      for (const tty of marks.keys())
+      for (const [tty, { agent }] of marks)
         try {
           this.writeTty(tty, '\x1b[23;2t');
+          // Only the visible tab's title is known. The others at least say whose they are.
+          if (forgetsTitles(window))
+            this.writeTty(tty, `\x1b]2;${tty === shown?.[0] ? ownTitle(window) : agent}\x07`);
         } catch {
           // That tab was just closed.
         }
@@ -448,7 +517,7 @@ class ChatDelivery {
     for (let attempt = 0; attempt < 10; attempt++) {
       if (!(await title()).includes(mark)) return agent;
       // This terminal does not remember titles.
-      if (attempt === 5) this.writeTty(tty, `\x1b]2;${window.title}\x07`);
+      if (attempt === 5) this.writeTty(tty, `\x1b]2;${ownTitle(window)}\x07`);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     return agent;
@@ -461,30 +530,41 @@ class ChatDelivery {
     if (matches(focused)) return focused;
     let processes = null;
     const readProcesses = async () => {
-      if (processes === null)
-        processes = await this.command('ps', ['-eo', 'pid=,ppid=,comm=,tty=,stat=,args=']);
+      if (processes === null) processes = await this.processes();
       return processes;
     };
     // One process can own several windows, as in GNOME Terminal. Its agent may be in another one,
     // so look for a telling title everywhere before settling for a plain one.
-    const alone = async (window) =>
-      (await this.windows()).filter(({ pid }) => pid === window.pid).length === 1;
+    const alone = (window, windows) => windows.filter(({ pid }) => pid === window.pid).length === 1;
     // If the currently active window is a multi-tab terminal without a title match,
     // resolve among its tabs before falling back to a background window in list().
     if (this.readsProcesses) {
       const active = await this.active().catch(() => null);
-      if (active && terminalClass.test((active.class || '').toLowerCase()) && !agentFor(active)) {
+      if (
+        active &&
+        terminalClass.test((active.class || '').toLowerCase()) &&
+        !this.named(active, await readProcesses()).sure
+      ) {
         const resolved = await this.resolveTerminalWindow(
           active,
           await readProcesses(),
           requestedAgent,
-          await alone(active),
+          !!agentFor(active) || alone(active, await this.windows()),
         );
         if (resolved) return resolved;
       }
     }
     const known = (await this.list()).find(matches);
-    if (known) return known;
+    if (
+      known &&
+      !known.tty &&
+      this.readsProcesses &&
+      !this.named(known, await readProcesses()).sure
+    ) {
+      const window = { ...known, mapped: true };
+      const resolved = await this.resolveTerminalWindow(window, processes, requestedAgent);
+      if (resolved) return resolved;
+    } else if (known) return known;
     // Original Hyprland behavior: most recently focused agent terminal, then
     // its foreground agent(s). Disambiguate kitty tabs via remote control when
     // available; otherwise rank by recent TTY activity and attach candidates.
@@ -499,7 +579,7 @@ class ChatDelivery {
             window,
             processText,
             requestedAgent,
-            guess || (await alone(window)),
+            guess || !!agentFor(window) || alone(window, windows),
           );
           if (resolved) return resolved;
         }
@@ -509,10 +589,11 @@ class ChatDelivery {
   async focused() {
     const window = await this.active();
     if (!window) return null;
-    const known = this.target(window);
-    if (known || !terminalClass.test((window.class || '').toLowerCase())) return known;
-    if (!this.readsProcesses) return null;
-    const processes = await this.command('ps', ['-eo', 'pid=,ppid=,comm=,tty=,stat=,args=']);
+    if (!terminalClass.test((window.class || '').toLowerCase())) return this.target(window);
+    if (!this.readsProcesses || window.tty) return this.target(window);
+    const processes = await this.processes();
+    const { agent, sure } = this.named(window, processes);
+    if (sure) return this.target(window, agent);
     const kittyAgent = await this.kittyTabAgent(window, processes);
     if (kittyAgent === NO_AGENT) return null;
     if (kittyAgent) return this.target(window, kittyAgent);
@@ -528,17 +609,17 @@ class ChatDelivery {
     const needsProcesses =
       this.readsProcesses &&
       windows.some(
-        (window) => terminalClass.test((window.class || '').toLowerCase()) && !agentFor(window),
+        (window) => !window.tty && terminalClass.test((window.class || '').toLowerCase()),
       );
-    const processes = needsProcesses
-      ? await this.command('ps', ['-eo', 'pid=,ppid=,comm=,tty=,stat=,args='])
-      : '';
+    const processes = needsProcesses ? await this.processes() : '';
     return windows
       .map((window) => {
         const terminal = terminalClass.test((window.class || '').toLowerCase());
-        const unique = windows.filter((candidate) => candidate.pid === window.pid).length === 1;
+        const unique =
+          !window.tty && windows.filter((candidate) => candidate.pid === window.pid).length === 1;
         const agent =
-          agentFor(window) || (terminal && unique ? terminalAgent(window.pid, processes) : null);
+          this.named(window, processes).agent ||
+          (terminal && unique ? terminalAgent(window.pid, processes) : null);
         return this.target(window, agent, terminal);
       })
       .filter(Boolean);
@@ -645,24 +726,30 @@ class ChatDelivery {
   async openChat(pid) {
     if (!this.supported) return false;
     if (this.adapter?.open) return this.adapter.open(pid);
-    const processes = await this.command('ps', ['-eo', 'pid=,ppid=,comm=,tty=,stat=,args=']);
+    const processes = await this.processes();
     const line = ancestors(pid, processes);
     const windows = (await this.windows())
       .filter((window) => window.mapped && !window.hidden)
       .sort((a, b) => (a.focusHistoryID ?? 99) - (b.focusHistoryID ?? 99));
-    const owner = line.find((entry) => windows.some((window) => window.pid === entry.pid));
+    // A terminal's own window comes before the tab that the terminal was started from.
+    const windowsOf = (entry) => {
+      const own = windows.filter((window) => !window.tty && window.pid === entry.pid);
+      return own.length ? own : windows.filter(({ tty }) => tty && tty === entry.tty);
+    };
+    const owner = line.find((entry) => windowsOf(entry).length);
     if (!owner) return false;
-    const own = windows.filter((window) => window.pid === owner.pid);
-    const { terminals } = terminalAgents(owner.pid, processes);
+    const own = windowsOf(owner);
+    const { entries, terminals } = terminalAgents(owner.pid, processes);
     terminals.delete(owner.tty); // Where the terminal itself was started.
     const inside = line.slice(0, line.indexOf(owner));
     const tty = inside.find((entry) => !entry.tty.startsWith('?'))?.tty;
     let window = own[0];
     if (/konsole$/i.test(window.class)) window = await this.openKonsoleTab(own, inside);
-    else if (tty && terminalClass.test(window.class.toLowerCase())) {
+    else if (!window.tty && tty && terminalClass.test(window.class.toLowerCase())) {
       if (own.length + terminals.size > 2) {
         await this.openKittyPane(window, processes, inside);
-        window = await this.findTab(own, tty, terminals.size);
+        const agent = entries.find((entry) => entry.tty === tty)?.agent;
+        window = await this.findTab(own, tty, terminals.size, agent);
         // With several windows, a wrong one is worse than none.
         if (!window && own.length === 1) [window] = own;
       }
@@ -733,7 +820,7 @@ class ChatDelivery {
   }
   // Terminals do not say which tab a process is in. So give the chat's own tab a title for a
   // moment, and look for the window that shows it, going through the tabs if none does.
-  async findTab(own, tty, tabs) {
+  async findTab(own, tty, tabs, agent = 'Agent') {
     if (!this.writeTty) return null;
     const mark = tabMark();
     const titles = async () =>
@@ -752,8 +839,9 @@ class ChatDelivery {
       return null;
     };
     this.writeTty(tty, '\x1b[22;2t'); // Remember the chat's title.
+    let visible;
     try {
-      const visible = await look();
+      visible = await look();
       if (visible) return visible;
       for (const window of own) {
         const next = await this.tabSwitcher(window, own);
@@ -767,6 +855,8 @@ class ChatDelivery {
       return null;
     } finally {
       this.writeTty(tty, '\x1b[23;2t');
+      if (forgetsTitles(own[0]))
+        this.writeTty(tty, `\x1b]2;${(visible && ownTitle(visible)) || agent}\x07`);
     }
   }
   same(window, target) {
@@ -775,7 +865,10 @@ class ChatDelivery {
       window.address === target.address &&
       window.pid === target.pid &&
       window.class === target.class &&
-      stableTitle(window.title) === stableTitle(target.title)
+      // A tty names the tab for certain, so there the title may change as the agent works.
+      (window.tty
+        ? agentFor(window) === target.agent
+        : stableTitle(window.title) === stableTitle(target.title))
     );
   }
   async prepare(target) {
@@ -783,12 +876,14 @@ class ChatDelivery {
       throw new Error(
         'Direct terminal delivery is unavailable in this desktop session. Use MCP to reply in the originating chat.',
       );
+    const waiting = ({ title }) => /^[^\p{L}\p{N}]*Action Required\b/u.test(title || '');
+    const chat = waiting(target)
+      ? target
+      : (await this.windows()).find((window) => this.same(window, target));
     // Enter would answer Gemini CLI's permission question instead of sending the message.
-    if (/^[^\p{L}\p{N}]*Action Required\b/u.test(target.title || ''))
+    if (chat && waiting(chat))
       throw new Error('That agent is waiting for your answer. Reply to it before feeding.');
-    const candidates = await this.windows();
-    if (!candidates.some((window) => this.same(window, target)))
-      throw new Error('That chat changed or closed. Select it again before feeding.');
+    if (!chat) throw new Error('That chat changed or closed. Select it again before feeding.');
     await this.focus(target);
     for (let attempt = 0; attempt < 10; attempt++) {
       if (this.same(await this.active(), target)) return;

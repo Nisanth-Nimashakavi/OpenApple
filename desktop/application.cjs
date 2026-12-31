@@ -28,7 +28,7 @@ let choice = ''; // The apple pinned in the tray menu; empty matches the work.
 const manualTargets = new Map();
 const origins = new Map(); // The process behind each agent's request.
 
-let window, tray, backend, server, reviews, expiryTimer;
+let window, tray, trayOptions, backend, server, reviews, expiryTimer;
 let stopping = false;
 let startupComplete = false;
 let appleWanted = !process.argv.includes('--tray-only') && !process.argv.includes('--daemon');
@@ -53,10 +53,13 @@ function makeFocusable() {
 
 // Windows leaves the keyboard with the hidden overlay, so hand it back to the window behind it.
 let behind = null;
-function conceal() {
-  const previous = window.isFocused() && behind;
+function conceal(typing = false) {
+  const focused = window.isFocused();
+  const previous = focused && behind;
   behind = null;
   window.hide();
+  // macOS only does so when the whole app hides.
+  if (process.platform === 'darwin' && focused && !typing) app.hide();
   if (previous) chatDelivery.adapter.focus(previous).catch((error) => console.error(error.message));
 }
 
@@ -73,6 +76,7 @@ function reveal(cursor) {
   window.setIgnoreMouseEvents(false);
   makeFocusable();
   window.setBounds(screen.getDisplayNearestPoint(cursor || screen.getCursorScreenPoint()).bounds);
+  if (process.platform === 'darwin') app.show();
   window.show();
   window.focus();
   // Windows refuses focus requests from a background app. Without this, Escape would reach the
@@ -83,11 +87,19 @@ function reveal(cursor) {
       .catch((error) => console.error(error.message));
 }
 
+async function findChat(agent) {
+  try {
+    return await chatDelivery.automatic(agent);
+  } catch (error) {
+    // Without this permission no chat is ever found, so say how to give it.
+    if (/Privacy & Security/.test(error.message)) await report(error);
+    return null;
+  }
+}
+
 async function showRequest(request, count) {
   if (request.source !== 'mcp') {
-    const target =
-      manualTargets.get(request.id) ||
-      (await chatDelivery.automatic(request.agent).catch(() => null));
+    const target = manualTargets.get(request.id) || (await findChat(request.agent));
     if (target) {
       request = await backend.call('assign', {
         request_id: request.id,
@@ -105,6 +117,12 @@ async function showRequest(request, count) {
   await chatDelivery
     .styleOverlay('OpenApple feeder')
     .catch((error) => console.error(error.message));
+  // The overlay would cover an open message and take the clicks meant for it.
+  if (message && process.platform !== 'darwin') {
+    held = true;
+    await message;
+    held = false;
+  }
   const cursor = await pointer();
   if (process.platform === 'win32' && !window.isVisible())
     behind = await chatDelivery.active().catch(() => null);
@@ -152,6 +170,7 @@ async function summonApple() {
     await reviews.refresh();
     return;
   }
+  // If this fails, showing the request tries again, and says why.
   const target = await chatDelivery.automatic().catch(() => null);
   const request = await backend.call('create', {
     task: 'Good job on the task!',
@@ -176,44 +195,74 @@ async function menu() {
   tray.setToolTip(
     `OpenApple - ${state.total_apples} apple${state.total_apples === 1 ? '' : 's'} fed! Click to feed Claude/Gemini/AGY/Codex`,
   );
-  tray.setContextMenu(
-    Menu.buildFromTemplate(
-      trayMenu({
-        total: state.total_apples,
-        varieties,
-        choice,
-        feed: () => manualReview().catch(report),
-        choose: (name) => choose(name).catch(report),
-        quit: () => app.quit(),
-      }),
-    ),
+  trayOptions = Menu.buildFromTemplate(
+    trayMenu({
+      total: state.total_apples,
+      varieties,
+      choice,
+      feed: () => manualReview().catch(report),
+      choose: (name) => choose(name).catch(report),
+      quit: () => app.quit(),
+    }),
   );
+  // On macOS a menu set here would also open on the click that asks for an apple.
+  if (process.platform !== 'darwin') tray.setContextMenu(trayOptions);
 }
 
 // showErrorBox is modal and synchronous on Linux: it freezes the main loop, so backend
 // replies go unread, pending calls time out, and each timeout opened another box.
 // Use the async dialog and keep at most one on screen.
 let reporting = false;
+let message = null; // Settles when the open message is closed.
+let held = false; // Whether an apple waits for that.
+// The overlay lies over a message that belongs to no window, and takes every click meant for it.
+// Without one, macOS also freezes the whole app until the message is closed.
+function dialogParent() {
+  if (process.platform === 'win32') return window?.isVisible() ? window : null;
+  if (process.platform !== 'darwin') return null;
+  const parent = new BrowserWindow({ width: 280, height: 1, frame: false, transparent: true });
+  parent.setAlwaysOnTop(true, 'screen-saver', 1);
+  parent.setVisibleOnAllWorkspaces(true, {
+    visibleOnFullScreen: true,
+    skipTransformProcessType: true,
+  });
+  app.show();
+  parent.focus();
+  return parent;
+}
 function report(error) {
   console.error(error.message);
   if (!app.isReady() || reporting) return Promise.resolve();
   reporting = true;
-  return dialog
-    .showMessageBox({
-      type: 'error',
-      title: 'Error',
-      message: 'OpenApple needs attention',
-      detail: error.message,
-      buttons: ['Ok'],
-    })
+  const options = {
+    type: 'error',
+    title: 'Error',
+    message: 'OpenApple needs attention',
+    detail: error.message,
+    buttons: ['Ok'],
+  };
+  // Linux window managers may still raise the overlay over the message, so put it away there.
+  const aside = process.platform === 'linux' && window?.isVisible();
+  if (aside) window.hide();
+  const parent = dialogParent();
+  const answer = parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+  message = answer
     .catch((failure) => console.error(failure.message))
     .finally(() => {
       reporting = false;
+      message = null;
+      if (process.platform === 'darwin') {
+        parent.destroy();
+        if (!window?.isVisible()) app.hide(); // The terminal gets its keyboard back.
+      }
+      if (aside && reviews.current && !held)
+        showRequest(reviews.current, 1).catch((failure) => console.error(failure.message));
       // Not every window manager hands the keyboard back, and Escape would reach the agent.
       setTimeout(() => {
         if (reviews?.current && window.isVisible()) window.focus();
       }, 150);
     });
+  return message;
 }
 
 async function init() {
@@ -233,6 +282,7 @@ async function init() {
     else appleWanted = true;
   });
   await app.whenReady();
+  app.dock?.hide(); // It lives in the menu bar.
   const token = credentials(directory);
   backend = new Backend(pythonBinary(), {
     cwd: root,
@@ -264,7 +314,14 @@ async function init() {
       sandbox: true,
     },
   });
-  if (process.platform === 'darwin') window.setAlwaysOnTop(true, 'screen-saver');
+  if (process.platform === 'darwin') {
+    window.setAlwaysOnTop(true, 'screen-saver');
+    // Otherwise macOS leaves a full-screen terminal to show the apple on the desktop.
+    window.setVisibleOnAllWorkspaces(true, {
+      visibleOnFullScreen: true,
+      skipTransformProcessType: true,
+    });
+  }
   const place = () =>
     window.setBounds(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).bounds);
   screen.on('display-removed', place);
@@ -297,10 +354,10 @@ async function init() {
     release: (typing) => {
       window.setIgnoreMouseEvents(true);
       // Linux hands focus over under the overlay. Windows refuses to, so step aside there and on
-      // macOS, where that is untested.
+      // macOS.
       if (!typing || process.platform === 'linux') return;
       behind = null; // The chat gets the keyboard next.
-      conceal();
+      conceal(true);
     },
     showRequest,
     onCommitted: () => {
@@ -376,7 +433,10 @@ async function init() {
     if (trusted(event) && !reviews.current) conceal();
   });
   ipcMain.on('renderer-error', (event, message) => {
-    if (trusted(event)) report(new Error(String(message).slice(0, 1000)));
+    if (!trusted(event)) return;
+    // Electron puts words of its own in front of an error that crosses over.
+    const reason = String(message).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
+    report(new Error(reason.slice(0, 1000)));
   });
   server = await startBridge({
     backend,
@@ -394,6 +454,8 @@ async function init() {
     tray.on('click', () => {
       manualReview().catch(report);
     });
+    if (process.platform === 'darwin')
+      tray.on('right-click', () => tray.popUpContextMenu(trayOptions));
     await menu();
   }
   expiryTimer = setInterval(() => reviews.refresh().catch(report), 1000);

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1 — 2026-12-31
+
+- macOS works in Terminal and iTerm2. In 0.4.0 it could not find or feed chats there.
+- On macOS, OpenApple says which permission is missing and where to turn it on, and the apple works over full-screen apps and in every Space.
+- Error messages can be read and closed while an apple is on the cursor. The apple used to cover them and take the click, which on Linux could award it; on macOS the whole app froze; on Windows the message was invisible when OpenApple was started with `openapple`.
+- Looking for a chat no longer slows down with every open window. With about 25 windows on macOS it took eight seconds.
+- On Linux and Windows, an agent whose title mentions another one, such as Codex in "Compare Claude and Codex", now gets an apple with its own name on it.
+- On Linux and Windows, a new apple no longer covers an error message that is still open.
+- On macOS, text stops when you switch windows while it is typed into Kitty, Ghostty, Alacritty, or WezTerm. Before, the rest went to the other window.
+- A failing process list no longer keeps OpenApple from finding a chat whose title names its agent.
+- In Ghostty and WezTerm, an agent's tab no longer keeps a title such as "OpenApple x7k2p9" after an apple is given or asked for.
+- OpenApple no longer reports a timeout when the computer was only slow for a moment, such as right after it starts.
+- On macOS, switching windows or tabs in Terminal or iTerm2 while a message is being typed stops it, so the rest cannot land in another chat.
+
 ## 0.4.0 — 2026-12-31
 
 - Explicit human approval, rejection, cancellation, and expiry with a bounded desktop queue.

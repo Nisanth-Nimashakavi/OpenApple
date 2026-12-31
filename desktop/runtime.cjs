@@ -49,6 +49,8 @@ function bootstrap() {
       'install',
       '--quiet',
       '--disable-pip-version-check',
+      // Some dependencies no longer publish ready-made files for Intel Macs in their latest release.
+      '--prefer-binary',
       '--upgrade',
       source,
     ]);

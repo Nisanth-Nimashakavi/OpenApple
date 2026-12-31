@@ -2,6 +2,7 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
+const { patience } = require('./patience.cjs');
 
 const windowsHelper = (...args) => [
   '-NoProfile',
@@ -61,15 +62,15 @@ class WindowsSession {
     const { child } = this;
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const answered = patience(timeout, () => {
         // Its state is unknown, so end it rather than let late input arrive somewhere else.
         this.child = null;
         this.pending.delete(id);
         child.kill();
         reject(new Error('Windows input helper timed out'));
-      }, timeout);
+      });
       const settle = (done) => (result) => {
-        clearTimeout(timer);
+        answered();
         done(result);
       };
       this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
@@ -196,8 +197,15 @@ function nativeAdapter(platform, environment, command, session = null) {
       return command(
         'osascript',
         ['-l', 'JavaScript', path.join(__dirname, 'native', 'macos.js'), action, value],
-        10000,
-      );
+        // Waits while macOS asks whether OpenApple may control the terminal.
+        60000,
+      ).catch((error) => {
+        // Show what went wrong, not the whole command.
+        const reason = error.stderr?.match(
+          /execution error: (?:Error: )*(.+?)(?: \(-?\d+\))?\s*$/s,
+        );
+        throw reason ? new Error(reason[1]) : error;
+      });
     if (session) return session.request(action, value);
     return command(
       'powershell.exe',
@@ -207,6 +215,8 @@ function nativeAdapter(platform, environment, command, session = null) {
   };
   return {
     warm: async () => session?.request('active', ''),
+    // Window ids carry the terminal's process id, so its agents can be found.
+    processes: platform === 'darwin',
     // Windows ties neither windows nor tabs to processes, so its helper does the whole search.
     ...(platform === 'win32' && {
       open: async (pid) => (await invoke('open', JSON.stringify({ pid }))) === 'True',

@@ -40,6 +40,38 @@ Run in containers (Arch Linux and Ubuntu 24.04) on virtual 1280x1024 displays, w
 - Wayland, 14 of 14 checks each: GNOME Shell 46, KDE Plasma (KWin 5.27 and 6), Sway, niri, COSMIC, and labwc. Petitions, the apple following the mouse, clicks, Escape, and focus afterwards. OpenApple cannot type into terminals there.
 - Not covered: several monitors, fractional scaling, non-US keyboard layouts, river, and Ptyxis.
 
+## macOS, 2026-12-31
+
+One macOS 14 (Intel) virtual machine with a 1280x800 display, real mouse and key events, and stand-in agents that record what they receive.
+
+- Terminal and iTerm2: a hand-fed apple arrives as one exact Unicode message with Enter, with two agents open, in tabs, in full screen, from another Space, from a hidden app, and beside finished tabs that share a tty. Agents asking from a hidden iTerm2 tab are brought forward. Escape returns the keyboard to the terminal.
+- Missing Automation and Accessibility permission, a chat closed before the click, closing the error message, and quitting while one is open. Switching to another window or app while a message is typed stops it, and the rest goes nowhere.
+- Claude Code 2.1.358 and Codex 0.180.0, connected to a local stand-in for their APIs, side by side in Terminal and in tabs of one iTerm2 window: each was fed by hand under its own name, and each asked for an apple from a hidden window or tab, was brought forward, and got its answer. A minimized Claude was restored. While Codex was asking for permission, feeding it was refused. No model replied, so the wording of a real reaction is untested.
+- Kitty, Ghostty, Alacritty, and WezTerm need graphics support the machine lacks. OpenApple reads them through Accessibility; that route passed the same feeding and asking checks with Terminal in their place.
+- Not covered: signed-in agents, those four terminals themselves, a physical Mac, Apple silicon, several monitors, and VoiceOver.
+
+## Tab titles in Ghostty and WezTerm, 2026-12-31
+
+OpenApple gives a tab a made-up title for a moment to find it. Ghostty and WezTerm cannot restore a replaced title, so OpenApple writes the old one back; a hidden tab gets its agent's name until the agent sets its own.
+
+- On Linux (Openbox), two agents in two tabs of one window: hand-feeding one, and the other asking from the front tab and from the hidden one, left no made-up title. 8 of 8 checks passed in each; without the fix, the asking checks failed in Ghostty and four checks failed in WezTerm. The general checks passed 31 of 31 in both, and in WezTerm under i3.
+- Kitty, Alacritty, xterm, Foot, GNOME Terminal, GNOME Console, MATE Terminal, and Xfce Terminal restore titles themselves.
+- On macOS, Terminal, which does not restore them either, took Ghostty's place: an agent asking from behind another window came to the front and kept its title. Ghostty and WezTerm themselves are untested there.
+
+## Agents whose titles mention another one, 2026-12-31
+
+Titles such as "Compare Claude and Codex" used to decide the name on the apple. OpenApple now goes by the processes in that terminal, and by the title only for agents that run elsewhere, as over ssh.
+
+- Linux: two tabs with misleading titles were named correctly in Ghostty, WezTerm, GNOME Console, and Ptyxis. The general checks passed 31 of 31 in 11 combinations of terminal and window manager. Ptyxis ran with a stand-in for `systemd-run`.
+- Windows: two full runs passed 15 of 15. An earlier run failed one check on a busy machine and left its stand-in agent open, which then took the apples of the next run; after a restart all passed.
+- macOS: two windows with misleading titles were named correctly and got exactly their own message, in Terminal and on the Accessibility route with Terminal in place of the others. Switching windows while a long message was typed stopped it every time. On that route, up to 9 characters that macOS had already queued still reached the other window, and Enter was never sent. Asking the terminal for its focused window before each key did not lower that, so it was left out.
+
+## Error messages, 2026-12-31
+
+An error while an apple is held can be closed with the mouse without awarding the apple, which then returns: Windows 11, macOS 14, Hyprland, GNOME, KDE Plasma, Cinnamon, XFCE, MATE, i3, bspwm, awesome, Qtile, Openbox, Fluxbox, and IceWM, and with the keyboard on Sway, labwc, and niri.
+
+Windows, 17 full runs of `npm run test:windows` that day before the last fix: 15 passed 15 of 15. In one, Windows Terminal opened a test tab in the wrong window. In one, and once more right after Windows started, a backend call was reported as timed out. In the second case the app itself had stood still for 15 seconds and took an answer that was already there for a missing one, which is fixed; two cold starts passed afterwards. With the final code, two full runs passed 15 of 15. Twice in one session just before, the desktop did not come up within the check's 25 seconds, for no reason found; more than 30 starts after restarts, fresh copies, and with a cold disk took one to four seconds. The app had logged no error, and neither had Windows. The likely cause is the test computer's storage, where Intel VMD appears to lose completion interrupts: its kernel logged requests that waited 30 seconds that day, and in a later measurement a single small read took 3 seconds without being logged. This was not proven for those two starts. A further 80 starts in a row all succeeded, 40 of them with the machine held to one processor core (1.7 seconds at most); at about a third of a core it took four seconds.
+
 ## Native checks before claiming platform support
 
 For each claimed OS/display-server combination, record OS version, Electron/Python versions, date, result, and any limitation. Mark a platform experimental until its native run is complete.
@@ -69,4 +101,4 @@ Run the complete commands in CONTRIBUTING.md, then inspect the CI artifacts. Ver
 
 ## Restored-flow platform acceptance
 
-The macOS adapter has contract tests with fake OS commands, not native acceptance results. The Windows and X11 adapters passed the runs recorded above. Before promotion, test each adapter with Unicode gift text, a closed/renamed terminal, changed focus during input, denied permissions, missing utilities, multiple windows, and repeated clicks. Verify macOS Accessibility/Automation permissions and Windows execution policy/input integrity failures produce actionable errors. Confirm the terminal receives one message and the agent authors its own response. No browser or unrelated desktop app should receive direct input.
+The macOS, Windows, and X11 adapters passed the runs recorded above. Before promotion, test each adapter with Unicode gift text, a closed/renamed terminal, changed focus during input, denied permissions, missing utilities, multiple windows, and repeated clicks. Verify macOS Accessibility/Automation permissions and Windows execution policy/input integrity failures produce actionable errors. Confirm the terminal receives one message and the agent authors its own response. No browser or unrelated desktop app should receive direct input.

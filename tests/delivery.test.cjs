@@ -227,15 +227,17 @@ for (const old of [false, true])
   });
 
 // Kitty with three tabs behind a window of notes. Tab titles follow what is written to each tty.
-function fakeTabs({ tabs = ['zsh', 'Launch video', 'AGY'], ps } = {}) {
+function fakeTabs({ tabs = ['zsh', 'Launch video', 'AGY'], ps, app = 'kitty' } = {}) {
   const state = { shown: 0, active: '0x2', pressed: 0, written: [], commands: [] };
   const saved = [...tabs];
   const windows = () => [
     {
       address: '0x1',
       pid: 70,
-      class: 'kitty',
-      title: tabs[state.shown],
+      class: app,
+      title: /wezterm/.test(app)
+        ? `[${state.shown + 1}/${tabs.length}] ${tabs[state.shown]}`
+        : tabs[state.shown],
       mapped: true,
       focusHistoryID: 1,
     },
@@ -247,8 +249,9 @@ function fakeTabs({ tabs = ['zsh', 'Launch video', 'AGY'], ps } = {}) {
     writeTty: (tty, text) => {
       state.written.push([tty, text]);
       const tab = Number(tty.split('/')[1]);
-      if (text === '\x1b[23;2t') tabs[tab] = saved[tab];
-      else if (text.startsWith('\x1b]2;')) tabs[tab] = text.slice(4, -1);
+      if (text === '\x1b[23;2t') {
+        if (!/ghostty|wezterm/.test(app)) tabs[tab] = saved[tab];
+      } else if (text.startsWith('\x1b]2;')) tabs[tab] = text.slice(4, -1);
     },
     run: async (command, args) => {
       state.commands.push(command);
@@ -277,6 +280,8 @@ function fakeTabs({ tabs = ['zsh', 'Launch video', 'AGY'], ps } = {}) {
       return { stdout: 'ok' };
     },
   });
+  // Not the real terminals of the computer that runs this.
+  delivery.statTty = (tty) => (tty === 'pts/1' ? 2 : 1);
   return { delivery, state, tabs };
 }
 
@@ -290,6 +295,47 @@ test('an asking agent in a hidden tab is brought to the front and keeps its titl
   state.active = '0x2';
   assert.equal(await delivery.openChat(82), true);
   assert.deepEqual([state.active, state.pressed], ['0x1', 1]);
+});
+
+test('Ghostty, which cannot bring titles back, is not left with made-up ones', async () => {
+  for (const [shown, titles] of [
+    [1, ['Notes for later', 'Launch video', 'AGY']],
+    [0, ['Notes for later', 'Claude', 'AGY']],
+  ]) {
+    const { delivery, state, tabs } = fakeTabs({
+      app: 'com.mitchellh.ghostty',
+      tabs: ['Notes for later', 'Launch video', 'Tidy up'],
+    });
+    state.active = '0x1';
+    state.shown = shown;
+    assert.equal((await delivery.automatic()).agent, 'Claude');
+    assert.deepEqual(tabs, titles);
+  }
+});
+
+test('an agent that asks in Ghostty is not left with a made-up title either', async () => {
+  for (const [shown, title] of [
+    [1, 'Launch video'], // In front, so its title is known.
+    [0, 'Claude'],
+  ]) {
+    const { delivery, state, tabs } = fakeTabs({ app: 'com.mitchellh.ghostty' });
+    state.shown = shown;
+    assert.equal(await delivery.openChat(82), true);
+    assert.deepEqual(tabs, ['zsh', title, 'AGY']);
+  }
+});
+
+test('WezTerm, which numbers its tabs and forgets titles, keeps the ones agents set', async () => {
+  const tabs = () => ['Notes for later', 'Launch video', 'Tidy up'];
+  const fed = fakeTabs({ app: 'org.wezfurlong.wezterm', tabs: tabs() });
+  fed.state.active = '0x1';
+  fed.state.shown = 1;
+  assert.equal((await fed.delivery.automatic()).agent, 'Claude');
+  assert.deepEqual(fed.tabs, ['Notes for later', 'Launch video', 'AGY']);
+  const asked = fakeTabs({ app: 'org.wezfurlong.wezterm', tabs: tabs() });
+  asked.state.shown = 1;
+  assert.equal(await asked.delivery.openChat(82), true);
+  assert.deepEqual(asked.tabs, tabs());
 });
 
 test('the visible tab decides whose name is on a hand-fed apple, not the busiest agent', async () => {
@@ -515,6 +561,125 @@ for (const platform of ['darwin', 'win32']) {
     assert.equal(calls.at(-1).args.at(-2), 'enter');
   });
 }
+
+// Real `ps` output from macOS: a path for a name, cut off, and "??" for no tty.
+const macProcesses = `
+    1     0 /sbin/launchd    ??       Ss   /sbin/launchd
+  407     1 /System/Applicat ??       S    /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+  500     1 /Applications/My ??       S    /Applications/My App.app/Contents/MacOS/My App --flag
+  441   407 login            ttys000  Ss   login -pf tester
+  447   441 -zsh             ttys000  S    -zsh
+  460   447 node             ttys000  S+   node /usr/local/bin/claude
+  461   460 /Users/me/.opena ttys000  S+   /Users/me/.openapple/runtime/bin/python -m openapple.server
+  541   407 login            ttys001  Ss   login -pf tester
+  547   541 -zsh             ttys001  S    -zsh
+  560   547 /usr/local/lib/n ttys001  S+   /usr/local/lib/node_modules/@openai/codex/bin/codex
+  641   407 login            ttys002  Ss   login -pf tester
+  647   641 -zsh             ttys002  S+   -zsh
+  741   407 login            ttys003  Ss   login -pf tester
+  747   741 -zsh             ttys003  S    -zsh
+  760   747 ssh              ttys003  S+   ssh build
+  800     1 iTermServer-3.6. ??       Ss   /Users/me/Library/Application Support/iTerm2/iTermServer-3.6.11 socket
+  841   800 login            ttys004  Ss   /usr/bin/login -fpl tester /Applications/iTerm.app/ShellLauncher
+  847   841 -zsh             ttys004  S    -zsh
+  860   847 claude           ttys004  S+   claude
+  900   447 kitty            ttys000  S    /Applications/kitty.app/Contents/MacOS/kitty
+  947   900 -zsh             ttys005  Ss   -zsh
+  960   947 codex            ttys005  S+   codex
+`;
+function macDelivery(tabs) {
+  const focused = [];
+  const delivery = new ChatDelivery({
+    platform: 'darwin',
+    environment: {},
+    run: async (command, args) => {
+      if (command === 'ps') return { stdout: macProcesses };
+      const [action, value] = args.slice(-2);
+      if (action === 'focus') {
+        const target = JSON.parse(value);
+        focused.push(target.address);
+        tabs.sort((a, b) => (b.address === target.address) - (a.address === target.address));
+      }
+      const answer = { list: tabs, active: tabs[0] }[action];
+      return { stdout: answer ? JSON.stringify(answer) : '' };
+    },
+  });
+  return { delivery, focused };
+}
+const macTab = (tty, title) => ({
+  address: `407:/dev/${tty}`,
+  pid: 407,
+  class: 'terminal',
+  title,
+  mapped: true,
+  tty,
+});
+
+test('macOS tabs are matched to their agent by tty, whatever the title says', async () => {
+  const claude = macTab('ttys000', '✳ Fix the Codex adapter');
+  const codex = macTab('ttys001', 'demo');
+  const shell = macTab('ttys002', 'claude');
+  assert.equal((await macDelivery([claude, codex, shell]).delivery.automatic()).agent, 'Claude');
+  assert.equal((await macDelivery([codex, claude, shell]).delivery.automatic()).agent, 'Codex');
+  // A shell is never fed, even when an old title still names an agent.
+  const { delivery } = macDelivery([shell, codex, claude]);
+  assert.equal(await delivery.focused(), null);
+  assert.equal((await delivery.automatic()).address, codex.address);
+  assert.equal((await delivery.automatic('Claude')).address, claude.address);
+  assert.equal(await delivery.automatic('Gemini'), null);
+});
+
+test('looking for a chat takes no longer with many windows open', async () => {
+  const lookups = async (count) => {
+    const shells = Array.from({ length: count }, (_, i) => macTab(`ttys1${i}`, 'zsh'));
+    const { delivery } = macDelivery(shells);
+    let lists = 0;
+    const windows = delivery.windows.bind(delivery);
+    delivery.windows = () => (lists++, windows());
+    assert.equal(await delivery.automatic(), null);
+    return lists;
+  };
+  assert.equal(await lookups(30), await lookups(2));
+});
+
+test('a macOS chat may be renamed before the click, but not replaced by a shell', async () => {
+  const tabs = [macTab('ttys001', 'demo'), macTab('ttys000', 'Claude Code')];
+  const { delivery } = macDelivery(tabs);
+  const claude = await delivery.automatic('Claude');
+  tabs[1] = macTab('ttys000', '✳ Fix the parser');
+  await delivery.prepare(claude);
+  assert.equal(delivery.same(macTab('ttys000', 'Claude Code'), claude), false);
+});
+
+test('a macOS agent that asks for an apple gets its own tab brought forward', async () => {
+  const tabs = () => [macTab('ttys002', ''), macTab('ttys001', 'demo'), macTab('ttys000', 'task')];
+  const { delivery, focused } = macDelivery(tabs());
+  assert.equal(await delivery.openChat(461), true);
+  assert.deepEqual(focused, ['407:/dev/ttys000']);
+  const closed = macDelivery(tabs().slice(0, 2));
+  assert.equal(await closed.delivery.openChat(461), false);
+  assert.deepEqual(closed.focused, []);
+});
+
+test('macOS tabs of a restored iTerm2, and chats on another machine, are found too', async () => {
+  // The new iTerm2 took over a tab from the last one, whose helper now belongs to nobody.
+  const restored = { ...macTab('ttys004', 'task'), address: '999:/dev/ttys004', pid: 999 };
+  const { delivery, focused } = macDelivery([macTab('ttys002', ''), restored]);
+  assert.equal((await delivery.automatic()).address, restored.address);
+  assert.equal(await delivery.openChat(860), true);
+  assert.deepEqual(focused, [restored.address]);
+
+  const remote = async (title) => macDelivery([macTab('ttys003', title)]).delivery.automatic();
+  assert.equal((await remote('✳ Claude Code')).agent, 'Claude');
+  assert.equal(await remote('me@build: ~/claude'), null);
+});
+
+test('a macOS terminal started from another one is brought forward itself', async () => {
+  const kitty = { address: '900:7', pid: 900, class: 'kitty', title: 'demo', mapped: true };
+  const { delivery, focused } = macDelivery([macTab('ttys000', 'task'), kitty]);
+  assert.equal(await delivery.openChat(960), true);
+  assert.deepEqual(focused, [kitty.address]);
+});
 
 test('Windows agent processes identify a terminal whose title is a task summary', () => {
   const window = { class: 'windowsterminal', title: '✳ Fix the parser' };
@@ -882,6 +1047,88 @@ test('a terminal that only mentions an agent is not mistaken for one', () => {
   assert.equal(named('Ask Claude.'), 'Claude');
 });
 
+test('a title that mentions another agent does not put its name on the apple', async () => {
+  const fed = async (title, ps, background) => {
+    const windows = [{ id: '7', pid: 70, class: 'kitty', title }];
+    if (background) windows.push({ id: '9', pid: 90, class: 'firefox', title: 'News' });
+    const { delivery } = fakeX11(windows, { ps });
+    return (await delivery.automatic())?.agent;
+  };
+  const codex = '81 70 codex pts/1 Sl+ codex';
+  const shell = '\n82 70 zsh pts/2 Ss+ zsh';
+  for (const background of [false, true]) {
+    assert.equal(await fed('Compare Claude and Codex', codex, background), 'Codex');
+    assert.equal(await fed('Port the Claude prompt', codex + shell, background), 'Codex');
+    // An agent elsewhere is not among the processes here, so only its title tells.
+    for (const [name, args] of [
+      ['ssh', 'ssh server'],
+      ['tmux:', 'tmux attach'],
+      ['docker', 'docker exec -it box claude'],
+    ])
+      assert.equal(
+        await fed('Claude Code', `${codex}\n82 70 ${name} pts/2 Sl+ ${args}`, background),
+        'Claude',
+      );
+    assert.equal(await fed('Claude Code', '82 70 ssh pts/2 Sl+ ssh server', background), 'Claude');
+  }
+  // Windows finds the agent by its process as well.
+  const window = { class: 'windowsterminal', title: 'Compare Claude and Codex', agent: 'codex' };
+  assert.equal(agentFor(window), 'Codex');
+});
+
+test('of two tabs whose titles mention both agents, the visible one gets its own name', async () => {
+  for (const shown of [1, 2]) {
+    const tabs = ['zsh', 'Compare Claude and AGY', 'Compare AGY and Claude'];
+    const { delivery, state } = fakeTabs({ tabs });
+    state.shown = shown;
+    for (const active of ['0x1', '0x2']) {
+      state.active = active;
+      assert.equal((await delivery.automatic()).agent, shown === 1 ? 'Claude' : 'AGY');
+      assert.deepEqual(tabs, ['zsh', 'Compare Claude and AGY', 'Compare AGY and Claude']);
+    }
+  }
+  const swapped = fakeTabs({ tabs: ['zsh', 'Ask AGY', 'Ask Claude'] });
+  swapped.state.shown = 1;
+  swapped.state.active = '0x1';
+  assert.equal((await swapped.delivery.automatic()).agent, 'Claude');
+});
+
+test('a title that mentions an agent never sends an apple to another window', async () => {
+  const ps = '71 70 codex pts/1 Sl+ codex\n72 70 zsh pts/2 Ss+ zsh\n91 90 claude pts/5 Sl+ claude';
+  const codex = { id: '7', pid: 70, class: 'gnome-terminal', title: 'Port the Claude prompt' };
+  const shell = { id: '8', pid: 70, class: 'gnome-terminal', title: 'Weekly notes' };
+  const claude = { id: '9', pid: 90, class: 'kitty', title: 'Launch video' };
+  const news = { id: '6', pid: 60, class: 'firefox', title: 'News' };
+  const fed = async (...windows) => {
+    const target = await fakeX11(windows, { ps }).delivery.automatic();
+    return [target.agent, target.address];
+  };
+  assert.deepEqual(await fed(claude, shell, codex), ['Codex', '7']);
+  assert.deepEqual(await fed(codex, shell, news), ['Codex', '7']);
+  // Codex's tab is the visible one, so an apple for Claude has no place there.
+  const { delivery, state } = fakeTabs({ tabs: ['zsh', 'Ask AGY', 'Compare Claude and AGY'] });
+  state.shown = 2;
+  assert.equal(await delivery.automatic('Claude'), null);
+});
+
+test('other programs in the terminal do not make a misleading title right', async () => {
+  const windows = [{ id: '7', pid: 70, class: 'kitty', title: 'Compare Claude and Codex' }];
+  for (const program of ['vim', 'npm run dev', 'htop']) {
+    const ps = `81 70 codex pts/1 Sl+ codex\n82 70 x pts/2 S+ ${program}`;
+    assert.equal((await fakeX11(windows, { ps }).delivery.automatic()).agent, 'Codex', program);
+  }
+});
+
+test('a failing process list leaves the title to tell', async () => {
+  const { delivery } = fakeX11([{ id: '7', pid: 70, class: 'kitty', title: 'Claude Code' }]);
+  const { run } = delivery;
+  delivery.run = async (command, args, options) => {
+    if (command === 'ps') throw new Error('ps failed');
+    return run(command, args, options);
+  };
+  assert.equal((await delivery.automatic()).agent, 'Claude');
+});
+
 test('a pty opened by an agent is not counted as another tab', () => {
   const { terminalAgent } = require('../desktop/delivery.cjs');
   const processes =
@@ -923,4 +1170,23 @@ test('a refused feed looks its chat up again and gives the apple back', async ()
   // Nothing was saved, so the operator can try again.
   await assert.rejects(feeder.decide({ id: 'one', outcome: 'approved' }), /timed out/);
   assert.equal(shown, 2);
+});
+
+test('an answer that arrived while the app stood still is not a timeout', async () => {
+  const { spawn } = require('node:child_process');
+  const { patience } = require('../desktop/patience.cjs');
+  const child = spawn(process.execPath, ['-e', "process.stdout.write('ready')"]);
+  const outcome = new Promise((resolve) => {
+    const answered = patience(300, () => resolve('timed out'));
+    child.stdout.once('data', () => {
+      answered();
+      resolve('answered');
+    });
+  });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  assert.equal(await outcome, 'answered');
+  assert.equal(
+    await new Promise((resolve) => patience(50, () => resolve('timed out'))),
+    'timed out',
+  );
 });
