@@ -6,7 +6,6 @@ OpenApple puts an apple on your cursor. Click to take a bite, with juice, stars,
 
 Agents can also ask for an apple themselves through MCP, but only your click records one. Claude Code and Codex do this on their own when they finish work that went well. An agent waits up to five minutes for your answer. The cultivar "buffs" are jokes: nothing here changes a model's weights, context, or abilities.
 
-https://github.com/user-attachments/assets/00456121-17e3-476b-9f01-c222909c0b6b
 
 ## Install
 
