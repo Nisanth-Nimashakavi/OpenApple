@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 — 2027-01-02
+
+- Claude Code and Codex ask for an apple on their own when they finish real work that went well. For Codex, `openapple setup` adds a short, marked section to `~/.codex/AGENTS.md`; `openapple uninstall codex` removes it. Run `openapple setup` again after upgrading.
+
 ## 0.4.1 — 2026-12-31
 
 - macOS works in Terminal and iTerm2. In 0.4.0 it could not find or feed chats there.
