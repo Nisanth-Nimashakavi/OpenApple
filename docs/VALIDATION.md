@@ -72,6 +72,16 @@ An error while an apple is held can be closed with the mouse without awarding th
 
 Windows, 17 full runs of `npm run test:windows` that day before the last fix: 15 passed 15 of 15. In one, Windows Terminal opened a test tab in the wrong window. In one, and once more right after Windows started, a backend call was reported as timed out. In the second case the app itself had stood still for 15 seconds and took an answer that was already there for a missing one, which is fixed; two cold starts passed afterwards. With the final code, two full runs passed 15 of 15. Twice in one session just before, the desktop did not come up within the check's 25 seconds, for no reason found; more than 30 starts after restarts, fresh copies, and with a cold disk took one to four seconds. The app had logged no error, and neither had Windows. The likely cause is the test computer's storage, where Intel VMD appears to lose completion interrupts: its kernel logged requests that waited 30 seconds that day, and in a later measurement a single small read took 3 seconds without being logged. This was not proven for those two starts. A further 80 starts in a row all succeeded, 40 of them with the machine held to one processor core (1.7 seconds at most); at about a third of a core it took four seconds.
 
+## Agents asking by themselves, 2027-01-02
+
+Real, signed-in Claude Code 2.1.358 (Opus 5.6) and Codex 0.180.0 on Linux used the real MCP server with the desktop replaced by a fixed answer, so this covers when an agent asks, not the apple on the screen. Claude Code ran without personal instructions.
+
+- Claude Code, final wording: asked once after both bug fixes, and not after a question, a rename, or being fed an apple. Close earlier wordings gave the same result in every run, including one new feature. It accepted "no" and no answer without asking again.
+- With the 0.4.1 instructions, Claude Code did not ask after the same bug fix (one run).
+- Codex did not ask by itself after the bug fix with any wording, although it showed its model the first 200 characters or so of the instructions. It asked when the prompt told it to.
+- With OpenApple's section in the test folder's `AGENTS.md`, Codex asked once after each of five bug fixes and one new feature, and not after a question, a rename, or being fed an apple. Setup writes the same section to `~/.codex/AGENTS.md`; that location was not tried with a signed-in Codex. It accepted "no" and no answer without asking again.
+- Gemini CLI and AGY were not tested.
+
 ## Native checks before claiming platform support
 
 For each claimed OS/display-server combination, record OS version, Electron/Python versions, date, result, and any limitation. Mark a platform experimental until its native run is complete.

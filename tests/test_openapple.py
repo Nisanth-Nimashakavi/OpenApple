@@ -18,7 +18,7 @@ from openapple.config import get_orchard_level
 from openapple.engine import LedgerError, OpenAppleEngine
 from openapple.gui import DesktopUnavailable, launch_gui
 from openapple.installer import install_agents, run_doctor, update_config
-from openapple.server import petition_for_apple
+from openapple.server import INSTRUCTIONS, mcp, petition_for_apple
 from openapple.varieties import list_varieties, suggest_variety
 
 
@@ -218,6 +218,47 @@ def test_gemini_setup_keeps_existing_settings(tmp_path):
     data = json.loads(path.read_text())
     assert data["security"]["auth"]["selectedType"] == "oauth-personal"
     assert data["mcpServers"]["openapple"]["args"] == ["-m", "openapple.server"]
+
+
+@pytest.mark.parametrize(
+    "original", ["", "# Mine\n\nBe kind.\n", "No last newline", "# Mine\r\nBe kind.\r\n"]
+)
+def test_codex_rule_keeps_the_users_own_instructions(tmp_path, original):
+    path = tmp_path / "AGENTS.md"
+    if original:
+        path.write_bytes(original.encode())
+    assert install_agents("codex", dry_run=True)
+    assert path.exists() == bool(original)
+    assert install_agents("codex")
+    first = path.read_bytes().decode()
+    assert first.startswith(original) and "petition_for_apple" in first
+    assert install_agents("codex")
+    assert path.read_bytes().decode() == first
+    path.write_bytes((first + "Added later\n").encode())
+    assert install_agents("codex", remove=True)
+    after = path.read_bytes().decode()
+    assert "openapple" not in after.lower() and after.endswith("Added later\n")
+    assert after.startswith(original)
+
+
+def test_codex_rule_is_removed_with_the_file_it_created(tmp_path):
+    assert install_agents("codex")
+    assert install_agents("codex", remove=True)
+    assert not (tmp_path / "AGENTS.md").exists()
+
+
+def test_damaged_codex_rule_is_left_alone(tmp_path, capsys):
+    path = tmp_path / "AGENTS.md"
+    path.write_text("<!-- openapple:start -->\nmine\n")
+    assert install_agents("codex")
+    assert path.read_text() == "<!-- openapple:start -->\nmine\n"
+    assert "damaged" in capsys.readouterr().err
+    assert not install_agents("codex", remove=True)
+
+
+def test_other_agents_get_no_rule_file(tmp_path):
+    assert install_agents("claude")
+    assert not (tmp_path / "AGENTS.md").exists()
 
 
 def test_atomic_failure_keeps_original(tmp_path):
@@ -522,3 +563,10 @@ def test_long_unicode_tasks_are_not_inflated_by_json_escapes(tmp_path, monkeypat
     assert len(sent["body"]) < 16384
     assert json.loads(sent["body"])["task"] == "漢" * 4000
     assert sent["origin"] == str(os.getpid())
+
+
+def test_agents_are_told_when_to_ask_for_an_apple() -> None:
+    assert mcp.instructions == INSTRUCTIONS
+    # Codex shows its model only about the first 200 characters.
+    assert "call petition_for_apple" in INSTRUCTIONS[:180]
+    assert "do not ask again for the same work" in INSTRUCTIONS

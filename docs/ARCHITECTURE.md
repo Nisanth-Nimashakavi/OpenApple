@@ -43,7 +43,7 @@ If validation fails:
 3. Reconcile a copy using your actual history, preserving the original elsewhere, then place the corrected copy at `ledger.json` and restart. A failed import transaction adds no partial events.
 4. If an existing `.pre-sqlite.bak` differs, preserve both versions and resolve that discrepancy before retrying; it is not overwritten.
 
-To start a separate empty orchard without touching the original, choose a new `OPENAPPLE_DATA_DIR` consistently for desktop and agent. Restore config backups manually from their content-addressed `.openapple-*.bak` files after checking which version you need. Uninstall removes only the registration; backups/history are deliberately retained.
+To start a separate empty orchard without touching the original, choose a new `OPENAPPLE_DATA_DIR` consistently for desktop and agent. Restore config backups manually from their content-addressed `.openapple-*.bak` files after checking which version you need. Uninstall removes only the registration and OpenApple's marked section in Codex's `AGENTS.md`; backups/history are deliberately retained.
 
 ## The apple-to-chat loop
 

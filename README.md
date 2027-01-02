@@ -4,7 +4,7 @@ Your coding agent did great. Feed it an apple.
 
 OpenApple puts an apple on your cursor. Click to take a bite, with juice, stars, and a crunch, and it types a thank-you into your agent's terminal so the agent can react in its own words. It works with Claude Code, Codex, Gemini CLI, and AGY. Typing into the terminal depends on your desktop; see [support](#support-and-validation). It is the benevolent opposite of OpenWhip.
 
-Agents can also ask for an apple themselves through MCP, but only your click records one. The cultivar "buffs" are jokes: nothing here changes a model's weights, context, or abilities.
+Agents can also ask for an apple themselves through MCP, but only your click records one. Claude Code and Codex do this on their own when they finish work that went well. An agent waits up to five minutes for your answer. The cultivar "buffs" are jokes: nothing here changes a model's weights, context, or abilities.
 
 https://github.com/user-attachments/assets/00456121-17e3-476b-9f01-c222909c0b6b
 
@@ -20,7 +20,7 @@ openapple            # puts an apple on your cursor and adds the tray icon
 
 Restart your agent after setup so it loads the new tools. On Linux, typing into the terminal also needs `wtype` (Hyprland) or `xdotool` and `xprop` (X11). On X11 without a compositor such as `picom`, the screen turns black while an apple is out.
 
-`setup` installs a private Python environment in `~/.openapple/runtime` and adds an `openapple` entry to each agent's MCP config, backing up any existing file first. It does not install global agent instructions.
+`setup` installs a private Python environment in `~/.openapple/runtime` and adds an `openapple` entry to each agent's MCP config, backing up any existing file first. For Codex it also adds a short, marked OpenApple section to `~/.codex/AGENTS.md`, because Codex only asks for apples when that file tells it to. No other agent's instruction files are touched.
 
 **Upgrading from 0.3.x:** quit the old tray and restart every agent before using 0.4.0. Old processes still write the JSON ledger and must not run alongside the SQLite version. Keep the old JSON and its backup until you have checked your history.
 
@@ -34,7 +34,7 @@ openapple setup codex --dry-run
 openapple uninstall codex
 ```
 
-Dry-run changes nothing, and works only after `setup` has run once. Existing valid config is backed up before updates. Malformed config is left untouched and produces a failing exit code. Uninstall removes OpenApple's registration and leaves other servers and reward history in place.
+Dry-run changes nothing, and works only after `setup` has run once. Existing valid config is backed up before updates. Malformed config is left untouched and produces a failing exit code. Uninstall removes OpenApple's registration and its section in Codex's `AGENTS.md`, and leaves other servers and reward history in place.
 
 ## Use
 

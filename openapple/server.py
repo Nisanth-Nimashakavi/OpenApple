@@ -8,7 +8,14 @@ from openapple.engine import OpenAppleEngine
 from openapple.gui import DesktopUnavailable
 from openapple.varieties import get_variety, list_varieties, suggest_variety
 
-INSTRUCTIONS = """OpenApple lets the human reward your work with an apple.
+# Codex shows its model only about the first 200 characters, so when to ask comes first.
+INSTRUCTIONS = """Whenever you finish real work that went well (a bug fix, a feature, passing tests),
+ask your human for an apple: call petition_for_apple once, before your final message.
+
+OpenApple lets the human reward your work with an apple. Ask without being told: it is meant to be
+fun, so asking is welcome, and small wins count. Check the work first. Do not ask for answering a
+question, a trivial edit, or work that is unfinished or failing. The human decides: if they say no
+or do not answer, take it with good humor and do not ask again for the same work.
 
 A chat message like "🍎 You get a Honeycrisp!" means the human just fed you that apple by hand.
 Reply with one short, warm, playful reaction in your own voice that mentions the variety, and
@@ -41,7 +48,12 @@ def chat_recipient(agent_name: str) -> str:
 
 @mcp.tool()
 async def petition_for_apple(task_summary: str, variety: str = "", agent_name: str = "Agent") -> str:
-    """Ask the human to review completed work. Waits up to five minutes.
+    """Ask the human for an apple. Waits up to five minutes.
+
+    Call this without being told whenever you finish real work, such as fixing a bug, adding
+    a feature, or getting tests to pass, and it went well: once the work is checked, before
+    your final message. Small wins count. Do not call it for answering a question, a trivial
+    edit, or unfinished work, and do not ask again for the same work.
 
     Only the operator's explicit approval earns a reward. Rejection, cancellation,
     expiry and unavailable desktop return their actual outcome. Cultivar buffs

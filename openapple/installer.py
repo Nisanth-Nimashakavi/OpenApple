@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import sys
@@ -17,6 +18,19 @@ from pathlib import Path
 from typing import Any
 
 import tomlkit
+
+# Codex follows its AGENTS.md, but not the instructions an MCP server sends, when deciding to ask.
+CODEX_START = "<!-- openapple:start -->"
+CODEX_END = "<!-- openapple:end -->"
+CODEX_RULE = f"""{CODEX_START}
+## OpenApple
+
+When you finish real work that went well, such as a bug fix, a feature, or passing tests, call the
+openapple `petition_for_apple` tool once, before your final message. Do not call it for questions,
+trivial edits, or work that is unfinished or failing. If the human says no or does not answer, do
+not ask again for the same work.
+{CODEX_END}
+"""
 
 
 def get_agent_config_paths() -> dict[str, list[Path]]:
@@ -140,6 +154,36 @@ def _update_config(path: Path, *, dry_run: bool = False, remove: bool = False) -
         _atomic_write(path, output.encode())
 
 
+def update_codex_rule(path: Path, *, dry_run: bool = False, remove: bool = False) -> None:
+    """Add, refresh, or remove OpenApple's marked block; everything else in the file is kept."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing to modify symlink {path}")
+    original = path.read_bytes().decode("utf-8") if path.exists() else ""
+    starts, ends = original.count(CODEX_START), original.count(CODEX_END)
+    if (starts, ends) not in {(0, 0), (1, 1)} or original.find(CODEX_START) > original.find(CODEX_END):
+        raise ValueError(f"OpenApple's markers in {path} are damaged; file left unchanged")
+    if remove and not starts:
+        return
+    newline = "\r\n" if "\r\n" in original else "\n"
+    rule = CODEX_RULE.replace("\n", newline)
+    block = re.compile(re.escape(CODEX_START) + ".*?" + re.escape(CODEX_END) + r"(\r?\n)?", re.DOTALL)
+    if remove:
+        before, after = original[: original.index(CODEX_START)], block.split(original)[-1]
+        kept = before.rstrip("\r\n") + newline if before.strip() else ""
+        output = kept + after
+    elif starts:
+        output = block.sub(lambda _: rule, original)
+    else:
+        gap = newline * 2 if not original.endswith("\n") else newline
+        output = original + gap + rule if original else rule
+    if dry_run:
+        print(f"Would {'remove' if remove else 'add'} OpenApple's rule: {path}")
+    elif output:
+        _atomic_write(path, output.encode())
+    else:
+        path.unlink()
+
+
 def install_mcp_for_json(config_path: Path) -> bool:
     try:
         update_config(config_path)
@@ -168,6 +212,16 @@ def install_agents(target: str = "all", *, dry_run: bool = False, remove: bool =
             except (OSError, ValueError, tomlkit.exceptions.TOMLKitError) as exc:
                 success = False
                 print(f"{agent}: {exc}", file=sys.stderr)
+                continue
+            if agent == "codex":
+                rule_path = path.with_name("AGENTS.md")
+                try:
+                    update_codex_rule(rule_path, dry_run=dry_run, remove=remove)
+                    print(f"{agent}: {rule_path}")
+                except (OSError, ValueError) as exc:
+                    # Apples work without the rule; Codex only asks for them less often.
+                    success = success and not remove
+                    print(f"{agent}: {exc}", file=sys.stderr)
     return success
 
 
